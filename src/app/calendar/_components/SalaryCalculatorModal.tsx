@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useId, useMemo } from "react";
 import {
   RiCloseLine,
   RiCalculatorLine,
@@ -9,70 +9,41 @@ import {
   RiWallet3Line,
   RiCalendarEventLine,
   RiInformationLine,
-  RiEdit2Line,
 } from "@remixicon/react";
 import { WeekendPolicyData, DEFAULT_WEEKEND_POLICY, isWeekendOffDay, getMonthWeekendOffs } from "@/lib/weekendPolicy";
+import { roundOvertimeMinutes } from "@/lib/time";
+import { useDialog } from "@/hooks/useDialog";
+import { eventDayKey, storedDayKey } from "./dayStats";
+import type { CalendarEvent, Holiday } from "./types";
 
-// ─── Local Storage Keys & Obfuscation ─────────────────────────
+// ─── Device-local storage (obfuscated, NOT encrypted) ─────────
+// The base salary is kept only in this browser's localStorage. It is XOR-ed
+// with a fixed key and base64-encoded so it isn't readable at a glance —
+// anyone with access to this device can still recover it.
+// The key name is historical and referenced elsewhere; don't rename it.
 const SALARY_STORAGE_KEY = "wtt_salary_base_encrypted";
-const ENCRYPTION_SALT = "wtt_sal_salt_2026";
+const OBFUSCATION_KEY = "wtt_sal_salt_2026";
 
-function encryptSalary(salaryStr: string): string {
-  if (!salaryStr) return "";
-  let obfuscated = "";
-  for (let i = 0; i < salaryStr.length; i++) {
-    obfuscated += String.fromCharCode(
-      salaryStr.charCodeAt(i) ^ ENCRYPTION_SALT.charCodeAt(i % ENCRYPTION_SALT.length)
-    );
+function xorWithKey(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    out += String.fromCharCode(input.charCodeAt(i) ^ OBFUSCATION_KEY.charCodeAt(i % OBFUSCATION_KEY.length));
   }
-  return btoa(obfuscated);
+  return out;
 }
 
-function decryptSalary(encrypted: string): string {
-  if (!encrypted) return "";
+function obfuscateSalary(salaryStr: string): string {
+  if (!salaryStr) return "";
+  return btoa(xorWithKey(salaryStr));
+}
+
+function deobfuscateSalary(stored: string): string {
+  if (!stored) return "";
   try {
-    const raw = atob(encrypted);
-    let decrypted = "";
-    for (let i = 0; i < raw.length; i++) {
-      decrypted += String.fromCharCode(
-        raw.charCodeAt(i) ^ ENCRYPTION_SALT.charCodeAt(i % ENCRYPTION_SALT.length)
-      );
-    }
-    return decrypted;
+    return xorWithKey(atob(stored));
   } catch {
     return "";
   }
-}
-
-// ─── Interfaces ──────────────────────────────────────────────
-interface Holiday {
-  id: string;
-  name: string;
-  date: string;
-  durationMinutes: number | null;
-}
-
-interface WorkLog {
-  id: string;
-  date: string;
-  punchIn: string;
-  punchOut: string | null;
-  totalHours: number | null;
-  breakMinutes: number;
-  status: string;
-  notes: string | null;
-}
-
-interface CalendarEvent {
-  id: string;
-  title: string;
-  start: string;
-  end?: string;
-  extendedProps: {
-    log: WorkLog;
-    type: "work" | "break";
-    isActive?: boolean;
-  };
 }
 
 interface Props {
@@ -92,6 +63,8 @@ export default function SalaryCalculatorModal({
   workDurationMs = 8 * 3600000,
   weekendPolicy = DEFAULT_WEEKEND_POLICY,
 }: Props) {
+  const titleId = useId();
+  const dialogRef = useDialog<HTMLDivElement>(onClose);
   const workDurationHours = workDurationMs / 3600000;
   // ── State Variables ────────────────────────────────────────
   const [baseSalaryInput, setBaseSalaryInput] = useState<string>("");
@@ -112,27 +85,42 @@ export default function SalaryCalculatorModal({
   const [copied, setCopied] = useState<boolean>(false);
   const [showSavedNotification, setShowSavedNotification] = useState<boolean>(false);
 
-  // ── Load Encrypted Base Salary ─────────────────────────────
+  // ── Load the device-stored base salary ─────────────────────
   useEffect(() => {
-    const saved = localStorage.getItem(SALARY_STORAGE_KEY);
-    if (saved) {
-      const decrypted = decryptSalary(saved);
-      if (decrypted) {
-        setBaseSalaryInput(decrypted);
-      }
+    try {
+      const saved = localStorage.getItem(SALARY_STORAGE_KEY);
+      const value = saved ? deobfuscateSalary(saved) : "";
+      if (value) setBaseSalaryInput(value);
+    } catch {
+      // storage unavailable
     }
   }, []);
 
-  // Save base salary encrypted on change/blur
+  // Keep the base salary (obfuscated) on this device only
   const handleBaseSalaryChange = (val: string) => {
     const numericOnly = val.replace(/[^0-9]/g, "");
     setBaseSalaryInput(numericOnly);
     if (numericOnly) {
-      localStorage.setItem(SALARY_STORAGE_KEY, encryptSalary(numericOnly));
+      try {
+        localStorage.setItem(SALARY_STORAGE_KEY, obfuscateSalary(numericOnly));
+      } catch {
+        return;
+      }
       setShowSavedNotification(true);
       setTimeout(() => setShowSavedNotification(false), 2000);
     }
   };
+
+  // Work events grouped by the local day of their punch-in
+  const workEventsByDay = useMemo(() => {
+    const map: Record<string, CalendarEvent[]> = {};
+    for (const e of events) {
+      if (e.extendedProps.type !== "work") continue;
+      const key = eventDayKey(e.start);
+      (map[key] ||= []).push(e);
+    }
+    return map;
+  }, [events]);
 
   // ── Calculate Default Values from Calendar ────────────────
   const calendarDefaults = useMemo(() => {
@@ -141,7 +129,7 @@ export default function SalaryCalculatorModal({
     const [year, month] = selectedMonth.split("-").map(Number);
     const { daysInMonth } = getMonthWeekendOffs(year, month, weekendPolicy);
 
-    const monthHolidays = holidays.filter((h) => h.date.startsWith(selectedMonth));
+    const monthHolidays = holidays.filter((h) => storedDayKey(h.date).startsWith(selectedMonth));
 
     // 1. Classify Holidays & Extra Offs / Hours
     let defaultExtraOffs = 0;
@@ -169,14 +157,13 @@ export default function SalaryCalculatorModal({
       const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const dateObj = new Date(year, month - 1, d);
       const isOffDay = isWeekendOffDay(dateObj, weekendPolicy);
-      const holidayForDay = monthHolidays.find((h) => h.date.startsWith(dateStr));
+      const holidayForDay = monthHolidays.find((h) => storedDayKey(h.date) === dateStr);
       
       const isFullHoliday = holidayForDay && holidayForDay.durationMinutes === null;
       const isHalfHoliday = holidayForDay && (holidayForDay.durationMinutes === 240 || (holidayForDay.name && holidayForDay.name.toLowerCase().includes("half day")));
 
       // Find work log events for this day
-      const dayEvents = events.filter((e) => e.start.startsWith(dateStr));
-      const dayWorkEvents = dayEvents.filter((e) => e.extendedProps.type === "work");
+      const dayWorkEvents = workEventsByDay[dateStr] || [];
       const hasActiveWork = dayWorkEvents.some((e) => e.extendedProps.isActive);
 
       const totalWorkMs = dayWorkEvents.reduce((sum, e) => {
@@ -211,10 +198,7 @@ export default function SalaryCalculatorModal({
         }
 
         const dayOtMin = dayOvertimeMs / 60000;
-        let roundedOtMin = 0;
-        if (dayOtMin >= 30) {
-          roundedOtMin = Math.floor((dayOtMin - 15) / 30) * 30 + 30;
-        }
+        const roundedOtMin = dayOtMin >= 30 ? roundOvertimeMinutes(dayOtMin) : 0;
         defaultOvertimeHours += roundedOtMin / 60;
       }
 
@@ -226,10 +210,7 @@ export default function SalaryCalculatorModal({
         } else if (totalWorkHours < expectedHours && !hasActiveWork) {
           // Worked less than expected (excluding active timer)
           const earlyMin = (expectedHours - totalWorkHours) * 60;
-          let roundedEarlyMin = 0;
-          if (earlyMin > 30) {
-            roundedEarlyMin = Math.floor((earlyMin - 15) / 30) * 30 + 30;
-          }
+          const roundedEarlyMin = earlyMin > 30 ? roundOvertimeMinutes(earlyMin) : 0;
           const roundedEarlyHours = roundedEarlyMin / 60;
           defaultInsufficientHours += roundedEarlyHours;
           if (roundedEarlyHours > 0) {
@@ -248,7 +229,7 @@ export default function SalaryCalculatorModal({
       insufficientDays: defaultInsufficientDays,
       totalPresentWorkingHours: parseFloat(totalPresentWorkingHours.toFixed(2)),
     };
-  }, [selectedMonth, events, holidays, dailyDuration]);
+  }, [selectedMonth, workEventsByDay, holidays, dailyDuration, weekendPolicy]);
 
   // Sync state with calculated defaults when calendar defaults change
   useEffect(() => {
@@ -258,7 +239,6 @@ export default function SalaryCalculatorModal({
     setLeaveUnit("days");
     setTakenLeave(calendarDefaults.absentDays);
   }, [calendarDefaults]);
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Handle Leave Unit toggle without resetting user edits if they match old units
   const handleLeaveUnitChange = (newUnit: "days" | "hours") => {
@@ -339,7 +319,7 @@ export default function SalaryCalculatorModal({
       extraLeavePay: Math.round(extraLeavePay),
       leaveDeduction: Math.round(leaveDeduction),
     };
-  }, [baseSalaryInput, selectedMonth, extraOffs, reducedHours, expectedOvertime, takenLeave, leaveUnit, calendarDefaults, dailyDuration]);
+  }, [baseSalaryInput, selectedMonth, extraOffs, reducedHours, expectedOvertime, takenLeave, leaveUnit, calendarDefaults, dailyDuration, weekendPolicy]);
 
   // Generate exact copy text requested by user
   const formattedOutputText = useMemo(() => {
@@ -348,10 +328,14 @@ Total Overtime Salary: ₹${calculationResults.overtimeSalary}
 Expected Total Salary: ₹${calculationResults.expectedTotal}`;
   }, [calculationResults]);
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(formattedOutputText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const copyToClipboard = async () => {
+    try {
+      await navigator.clipboard.writeText(formattedOutputText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard permission denied — the text is still selectable below
+    }
   };
 
   // Generate Month list for past 6 months and next 6 months to make selection easy
@@ -372,6 +356,10 @@ Expected Total Salary: ₹${calculationResults.expectedTotal}`;
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card day-modal-card animate-in"
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: "600px", padding: "28px" }}
@@ -379,22 +367,29 @@ Expected Total Salary: ₹${calculationResults.expectedTotal}`;
         {/* Header */}
         <div className="day-modal-header" style={{ marginBottom: "16px" }}>
           <div className="day-modal-title-block">
-            <h2 className="day-modal-date" style={{ fontSize: "1.4rem", gap: "8px", alignItems: "center" }}>
-              <RiCalculatorLine size={24} className="gradient-text" />
+            <h2 id={titleId} className="day-modal-date" style={{ fontSize: "1.4rem", gap: "8px", alignItems: "center" }}>
+              <RiCalculatorLine size={24} className="gradient-text" aria-hidden="true" />
               Salary Calculator
-              <div className="tooltip-container">
-                <RiInformationLine size={16} style={{ color: "var(--text-muted)", opacity: 0.8 }} />
-                <span className="tooltip-text">
-                  We are not saving this modal&apos;s data in our database; this modal&apos;s data is securely saved in your local storage.
+              <span
+                className="tooltip-container"
+                tabIndex={0}
+                role="img"
+                aria-label="Privacy information"
+                aria-describedby={`${titleId}-privacy`}
+              >
+                <RiInformationLine size={16} style={{ color: "var(--text-muted)", opacity: 0.8 }} aria-hidden="true" />
+                <span className="tooltip-text" role="tooltip" id={`${titleId}-privacy`}>
+                  Nothing in this calculator is sent to our servers. Your base salary is stored only on this device
+                  (lightly obfuscated in browser storage, not encrypted).
                 </span>
-              </div>
+              </span>
             </h2>
             <p className="mini-stat-label" style={{ textAlign: "left", marginTop: "2px" }}>
               Compute expected monthly earnings based on attendance &amp; overtime rules
             </p>
           </div>
-          <button className="modal-close" onClick={onClose}>
-            <RiCloseLine size={20} />
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close salary calculator">
+            <RiCloseLine size={20} aria-hidden="true" />
           </button>
         </div>
 
@@ -410,7 +405,7 @@ Expected Total Salary: ₹${calculationResults.expectedTotal}`;
                 </label>
                 {showSavedNotification && (
                   <span style={{ fontSize: "0.75rem", color: "var(--success)", fontWeight: 600 }}>
-                    ✓ Saved
+                    ✓ Saved on this device
                   </span>
                 )}
               </div>
@@ -536,6 +531,7 @@ Expected Total Salary: ₹${calculationResults.expectedTotal}`;
                 <div style={{ display: "flex", gap: "6px", marginBottom: "2px" }}>
                   <button
                     type="button"
+                    aria-pressed={leaveUnit === "days"}
                     onClick={() => handleLeaveUnitChange("days")}
                     style={{
                       background: leaveUnit === "days" ? "var(--accent-primary)" : "var(--slate-bg)",
@@ -552,6 +548,8 @@ Expected Total Salary: ₹${calculationResults.expectedTotal}`;
                   </button>
                   <button
                     type="button"
+                    aria-pressed={leaveUnit === "hours"}
+                    aria-label="Hours"
                     onClick={() => handleLeaveUnitChange("hours")}
                     style={{
                       background: leaveUnit === "hours" ? "var(--accent-primary)" : "var(--slate-bg)",

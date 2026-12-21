@@ -1420,3 +1420,321 @@
     width: min(240px, calc(100vw - 40px));
   }
 }
+
+/* ── Keyboard access for the salary tooltip & day cells ── */
+.tooltip-container:focus-visible,
+.tooltip-container:focus-within {
+  .tooltip-text {
+    visibility: visible;
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+.fc-day-cell-inner:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+/* ── Load / export error notice ── */
+.calendar-error-notice {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+/* ── Export menu ── */
+.calendar-export {
+  position: relative;
+  display: inline-flex;
+}
+
+.calendar-export-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 50;
+  min-width: 240px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  animation: fadeInUp 0.18s ease-out;
+
+  button {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-main);
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--transition);
+
+    svg {
+      margin-top: 2px;
+      flex-shrink: 0;
+      color: var(--accent-primary);
+    }
+
+    span {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    small {
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--accent-subtle);
+      outline: none;
+    }
+  }
+}
+
+@media (max-width: 640px) {
+  .calendar-export-menu {
+    right: auto;
+    left: 0;
+  }
+}
+
+/* ── Per-session delete in the day timeline ── */
+.tl-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--transition);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--danger);
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+  }
+}
+
+/* ── Undo toast inside the day modal ── */
+.dm-undo-toast {
+  position: sticky;
+  bottom: 0;
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  font-size: 0.85rem;
+  color: var(--text-main);
+  z-index: 2;
+}
+
+.dm-undo-text {
+  font-weight: 600;
+}
+
+.dm-undo-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent-primary);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--accent-subtle);
+  }
+}
+
+.dm-undo-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: var(--accent-primary);
+  transform-origin: left center;
+  animation: dm-undo-countdown linear forwards;
+}
+
+@keyframes dm-undo-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-undo-progress {
+    animation: none;
+    display: none;
+  }
+}
+
+/* ── Print / Save as PDF: monthly report ── */
+.calendar-print-report {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  body:has(.calendar-print-report) {
+    background: #fff !important;
+    color: #000 !important;
+    visibility: hidden;
+
+    .app-shell > :not(.app-main),
+    .calendar-page > :not(.calendar-print-report),
+    .modal-overlay {
+      display: none !important;
+    }
+
+    .app-main,
+    .main-content,
+    .calendar-page {
+      padding: 0 !important;
+      margin: 0 !important;
+      background: none !important;
+    }
+
+    .calendar-print-report {
+      display: block !important;
+      visibility: visible;
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+    }
+  }
+
+  .calendar-print-report {
+    font-family: var(--font-heading), system-ui, sans-serif;
+    color: #000;
+    font-size: 10pt;
+
+    * {
+      color: #000 !important;
+      background: none !important;
+      box-shadow: none !important;
+    }
+
+    .cpr-header {
+      margin-bottom: 10pt;
+
+      h1 {
+        font-size: 16pt;
+        margin: 0 0 2pt;
+      }
+
+      p {
+        margin: 0;
+        font-size: 9pt;
+      }
+    }
+
+    .cpr-summary {
+      display: flex;
+      gap: 18pt;
+      margin: 8pt 0 12pt;
+      padding: 6pt 0;
+      border-top: 1px solid #999;
+      border-bottom: 1px solid #999;
+
+      div {
+        display: flex;
+        flex-direction: column;
+      }
+
+      strong {
+        font-size: 13pt;
+      }
+
+      span {
+        font-size: 8pt;
+        text-transform: uppercase;
+        letter-spacing: 0.5pt;
+      }
+    }
+
+    h2 {
+      font-size: 12pt;
+      margin: 12pt 0 4pt;
+    }
+
+    .cpr-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8.5pt;
+      page-break-inside: auto;
+
+      th,
+      td {
+        border: 1px solid #bbb;
+        padding: 3pt 5pt;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        background: #eee !important;
+        font-weight: 700;
+      }
+
+      tr {
+        page-break-inside: avoid;
+      }
+
+      thead {
+        display: table-header-group;
+      }
+
+      .cpr-off td {
+        background: #f4f4f4 !important;
+      }
+
+      tfoot td {
+        font-weight: 700;
+        border-top: 2px solid #666;
+      }
+    }
+  }
+}
