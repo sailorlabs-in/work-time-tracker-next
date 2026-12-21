@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { vibeServerClient } from "@/lib/vibe-server-client";
+import { parseJson, z } from "@/lib/validation";
+
+const AdminNotificationSchema = z.object({
+  userId: z.string().min(1, "Missing required fields"),
+  message: z.string().trim().min(1, "Missing required fields").max(1000, "Message is too long"),
+});
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -11,15 +17,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = await request.json();
-    const { userId, message } = body;
-
-    if (!userId || !message) {
-      return NextResponse.json(
-        { error: "Missing required fields" },
-        { status: 400 },
-      );
-    }
+    const parsed = await parseJson(request, AdminNotificationSchema);
+    if (!parsed.ok) return parsed.response;
+    const { userId, message } = parsed.data;
 
     // Send push notification using the vibe-message Server SDK
     try {

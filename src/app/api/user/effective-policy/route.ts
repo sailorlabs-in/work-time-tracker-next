@@ -2,13 +2,16 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { DEFAULT_WEEKEND_POLICY } from "@/lib/weekendPolicy";
+import { getApprovedLeaveEntries } from "@/lib/api-services";
 
 /**
  * Returns the user's EFFECTIVE weekend policy and holidays.
  * - If useServerPolicy === true → admin's global WeekendPolicy + admin Holiday list
  * - If useServerPolicy === false → user's UserWeekendPolicy + UserHoliday list
  *
- * Response shape is the same regardless of source.
+ * Response shape is the same regardless of source. The user's APPROVED
+ * leave days are appended to `holidays` (isLeave: true, leaveId, leaveType,
+ * dayPart; durationMinutes null = full day, else minutes off).
  */
 export async function GET(req: Request) {
   try {
@@ -46,15 +49,23 @@ export async function GET(req: Request) {
       name: string;
       date: string;
       durationMinutes: number | null;
+      isLeave?: boolean;
+      leaveId?: string;
+      leaveType?: string;
+      dayPart?: string;
     }> = [];
 
     // Build date filter
     const dateFilter: Record<string, unknown> = {};
+    let rangeStart: Date | undefined;
+    let rangeEnd: Date | undefined;
     if (startDate && endDate) {
       const start = new Date(startDate);
       const end = new Date(endDate);
       if (!isNaN(start.getTime()) && !isNaN(end.getTime())) {
         dateFilter.date = { gte: start, lte: end };
+        rangeStart = start;
+        rangeEnd = end;
       }
     }
 
@@ -104,6 +115,23 @@ export async function GET(req: Request) {
         date: h.date.toISOString(),
         durationMinutes: h.durationMinutes,
       }));
+    }
+
+    const leaveEntries = await getApprovedLeaveEntries(targetUserId, rangeStart, rangeEnd, holidays);
+    if (leaveEntries.length > 0) {
+      holidays = [
+        ...holidays,
+        ...leaveEntries.map((e) => ({
+          id: e.id,
+          name: e.name,
+          date: e.date,
+          durationMinutes: e.durationMinutes,
+          isLeave: true,
+          leaveId: e.leaveId,
+          leaveType: e.leaveType,
+          dayPart: e.dayPart,
+        })),
+      ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
     }
 
     return NextResponse.json({

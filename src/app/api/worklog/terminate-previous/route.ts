@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { getUserTimeZone, hoursBetween } from "@/lib/api-services";
+import { dateKeyInTz, dateKeyToDbDate } from "@/lib/time";
+import { parseJson, z, zDateTime } from "@/lib/validation";
+import { audit, sessionActor } from "@/lib/audit";
+
+const FUTURE_TOLERANCE_MS = 5 * 60_000;
+
+const TerminateSchema = z.object({ endTime: zDateTime });
 
 /**
  * POST /api/worklog/terminate-previous
@@ -13,13 +21,15 @@ export async function POST(req: Request) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const userId = session.user.id;
 
-    const body = await req.json();
-    const { endTime } = body;
+    const parsed = await parseJson(req, TerminateSchema);
+    if (!parsed.ok) return parsed.response;
+    const punchOutTime = parsed.data.endTime;
 
-    if (!endTime) {
+    if (punchOutTime.getTime() > Date.now() + FUTURE_TOLERANCE_MS) {
       return NextResponse.json(
-        { error: "endTime is required" },
+        { error: "End time cannot be in the future" },
         { status: 400 },
       );
     }
@@ -27,7 +37,7 @@ export async function POST(req: Request) {
     // Find the active work log (no punchOut)
     const activeLog = await prisma.workLog.findFirst({
       where: {
-        userId: session.user.id,
+        userId,
         status: "active",
         punchOut: null,
       },
@@ -37,7 +47,7 @@ export async function POST(req: Request) {
     if (!activeLog) {
       // No active DB session, but still clear the timer state
       await prisma.timerState.deleteMany({
-        where: { userId: session.user.id },
+        where: { userId },
       });
       return NextResponse.json({
         success: true,
@@ -45,33 +55,45 @@ export async function POST(req: Request) {
       });
     }
 
-    const punchOutTime = new Date(endTime);
-    const punchInTime = new Date(activeLog.punchIn);
-
     // Validate: punchOut must be after punchIn
-    if (punchOutTime <= punchInTime) {
+    if (punchOutTime <= activeLog.punchIn) {
       return NextResponse.json(
         { error: "End time must be after the session start time" },
         { status: 400 },
       );
     }
 
-    const durationMs = punchOutTime.getTime() - punchInTime.getTime();
-    const hours = durationMs / (1000 * 60 * 60);
+    const tz = await getUserTimeZone(userId);
 
-    // Update the work log with the punch-out, also update the date to match punchIn date
-    const updatedLog = await prisma.workLog.update({
-      where: { id: activeLog.id },
-      data: {
-        punchOut: punchOutTime,
-        totalHours: parseFloat(hours.toFixed(2)),
-        status: "completed",
+    const [updatedLog] = await prisma.$transaction([
+      prisma.workLog.update({
+        where: { id: activeLog.id },
+        data: {
+          punchOut: punchOutTime,
+          totalHours: hoursBetween(activeLog.punchIn, punchOutTime),
+          status: "completed",
+          // The session belongs to the day it started on (user's timezone).
+          date: dateKeyToDbDate(dateKeyInTz(activeLog.punchIn, tz)),
+        },
+      }),
+      // Also clear the timer state
+      prisma.timerState.deleteMany({
+        where: { userId },
+      }),
+    ]);
+
+    await audit({
+      actor: sessionActor(session),
+      action: "session.terminate",
+      targetUserId: userId,
+      entity: "WorkLog",
+      entityId: activeLog.id,
+      details: {
+        date: dateKeyInTz(activeLog.punchIn, tz),
+        punchIn: activeLog.punchIn.toISOString(),
+        punchOut: punchOutTime.toISOString(),
       },
-    });
-
-    // Also clear the timer state
-    await prisma.timerState.deleteMany({
-      where: { userId: session.user.id },
+      req,
     });
 
     return NextResponse.json({

@@ -1,6 +1,24 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import {
+  getUserTimeZone,
+  hoursBetween,
+  isTodayInTz,
+  rebuildTimerStateFromWorkLogs,
+} from "@/lib/api-services";
+import { dateKeyInTz, dayRangeInTz } from "@/lib/time";
+import { parseJson, z, zDateTime } from "@/lib/validation";
+import { audit, sessionActor } from "@/lib/audit";
+
+const AddBreakSchema = z
+  .object({
+    breakStart: zDateTime,
+    breakEnd: zDateTime,
+  })
+  .refine((b) => b.breakStart.getTime() < b.breakEnd.getTime(), {
+    message: "breakStart must be before breakEnd",
+  });
 
 /**
  * POST /api/worklog/add-break
@@ -24,102 +42,93 @@ export async function POST(req: Request) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const userId = session.user.id;
 
-    const body = await req.json();
-    const { breakStart, breakEnd } = body as {
-      breakStart: string;
-      breakEnd: string;
-    };
+    const parsed = await parseJson(req, AddBreakSchema);
+    if (!parsed.ok) return parsed.response;
+    const { breakStart, breakEnd } = parsed.data;
 
-    if (!breakStart || !breakEnd) {
-      return NextResponse.json(
-        { error: "Missing breakStart or breakEnd" },
-        { status: 400 },
-      );
-    }
-
-    const breakStartMs = new Date(breakStart).getTime();
-    const breakEndMs = new Date(breakEnd).getTime();
-
-    if (breakStartMs >= breakEndMs) {
-      return NextResponse.json(
-        { error: "breakStart must be before breakEnd" },
-        { status: 400 },
-      );
-    }
-
-    const now = new Date();
-    if (breakEndMs > now.getTime()) {
+    if (breakEnd.getTime() > Date.now()) {
       return NextResponse.json(
         { error: "breakEnd cannot be in the future" },
         { status: 400 },
       );
     }
 
-    // Find any work log for this user today that contains/covers the break period.
-    // A work log contains the break if its punchIn is strictly before the breakStart,
-    // and its punchOut is either null (active) or strictly after breakEnd.
+    const tz = await getUserTimeZone(userId);
+    const { start: dayStart } = dayRangeInTz(dateKeyInTz(breakStart, tz), tz);
+
+    // The work log (started the same day, in the user's timezone) that
+    // contains the break: punchIn strictly before breakStart and punchOut
+    // either null (active) or strictly after breakEnd.
     const targetLog = await prisma.workLog.findFirst({
       where: {
-        userId: session.user.id,
-        punchIn: { lt: new Date(breakStart) },
+        userId,
+        punchIn: { gte: dayStart, lt: breakStart },
         OR: [
           { punchOut: null },
-          { punchOut: { gt: new Date(breakEnd) } },
+          { punchOut: { gt: breakEnd } },
         ],
       },
       orderBy: { punchIn: "desc" },
     });
 
-    if (targetLog) {
-      const isCompleted = targetLog.status === "completed";
-      const originalPunchOut = targetLog.punchOut;
-
-      await prisma.$transaction([
-        // 1. Close/Update the target log to end at breakStart
-        prisma.workLog.update({
-          where: { id: targetLog.id },
-          data: {
-            punchOut: new Date(breakStart),
-            totalHours: parseFloat(
-              (
-                (breakStartMs - targetLog.punchIn.getTime()) /
-                3_600_000
-              ).toFixed(4),
-            ),
-            status: "completed",
-          },
-        }),
-        // 2. Create a new log starting at breakEnd
-        prisma.workLog.create({
-          data: {
-            userId: session.user.id,
-            date: targetLog.date,
-            punchIn: new Date(breakEnd),
-            punchOut: originalPunchOut,
-            totalHours: originalPunchOut
-              ? parseFloat(
-                  (
-                    (originalPunchOut.getTime() - breakEndMs) /
-                    3_600_000
-                  ).toFixed(4),
-                )
-              : null,
-            status: isCompleted ? "completed" : "active",
-          },
-        }),
-      ]);
-
-      return NextResponse.json({
-        success: true,
-        mode: isCompleted ? "split-completed" : "split-active",
-      });
+    if (!targetLog) {
+      return NextResponse.json(
+        { error: "No overlapping work session found that day to add a break." },
+        { status: 400 },
+      );
     }
 
-    return NextResponse.json(
-      { error: "No overlapping work session found today to add a break." },
-      { status: 400 },
-    );
+    const isCompleted = targetLog.status === "completed";
+    const originalPunchOut = targetLog.punchOut;
+
+    const [, createdLog] = await prisma.$transaction([
+      // 1. Close/Update the target log to end at breakStart
+      prisma.workLog.update({
+        where: { id: targetLog.id },
+        data: {
+          punchOut: breakStart,
+          totalHours: hoursBetween(targetLog.punchIn, breakStart),
+          status: "completed",
+        },
+      }),
+      // 2. Create a new log starting at breakEnd
+      prisma.workLog.create({
+        data: {
+          userId,
+          date: targetLog.date,
+          punchIn: breakEnd,
+          punchOut: originalPunchOut,
+          totalHours: originalPunchOut ? hoursBetween(breakEnd, originalPunchOut) : null,
+          status: isCompleted ? "completed" : "active",
+        },
+      }),
+    ]);
+
+    if (isTodayInTz(targetLog.punchIn, tz)) {
+      await rebuildTimerStateFromWorkLogs(userId, tz);
+    }
+
+    await audit({
+      actor: sessionActor(session),
+      action: "break.add",
+      targetUserId: userId,
+      entity: "WorkLog",
+      entityId: targetLog.id,
+      details: {
+        date: dateKeyInTz(targetLog.punchIn, tz),
+        breakStart: breakStart.toISOString(),
+        breakEnd: breakEnd.toISOString(),
+        newLogId: createdLog.id,
+      },
+      req,
+    });
+
+    return NextResponse.json({
+      success: true,
+      mode: isCompleted ? "split-completed" : "split-active",
+    });
   } catch (error) {
     console.error("[add-break] error:", error);
     return NextResponse.json(

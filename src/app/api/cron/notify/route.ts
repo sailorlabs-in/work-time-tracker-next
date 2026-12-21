@@ -1,49 +1,72 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { vibeServerClient } from "@/lib/vibe-server-client";
-import { CustomNotification } from "@/hooks/useWorkTimer";
+import { isCronAuthorized } from "@/lib/cronAuth";
+import { formatShortTime, minutesOfDayInTz, safeTimeZone, timeToMinutes } from "@/lib/time";
+import type { CustomNotification } from "@/types/timer";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function formatShortTime(ms: number): string {
-  const totalMinutes = Math.floor(Math.abs(ms) / 60000);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${h}h ${m}m`;
-}
+/** Local 07:00–20:00 window in which notifications may be sent. */
+const WINDOW_START_MIN = 7 * 60;
+const WINDOW_END_MIN = 20 * 60;
 
 function timeStrToMs(val: string): number {
-  const [h, m] = val.split(":").map(Number);
-  return (h * 60 + m) * 60 * 1000;
+  return timeToMinutes(val) * 60 * 1000;
 }
 
-function timeStrToMinutes(val: string): number {
-  const [h, m] = val.split(":").map(Number);
-  return h * 60 + m;
+async function push(email: string, title: string, body: string): Promise<boolean> {
+  if (!vibeServerClient) return false;
+  await vibeServerClient.notification({
+    notificationData: { title, body },
+    externalUsers: [email],
+  });
+  return true;
 }
 
-function getCurrentISTTimeStr(): string {
-  const nowUTC = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000; // IST is UTC+5:30
-  const nowIST = new Date(nowUTC.getTime() + istOffsetMs);
-  const h = String(nowIST.getUTCHours()).padStart(2, "0");
-  const m = String(nowIST.getUTCMinutes()).padStart(2, "0");
-  return `${h}:${m}`;
+interface FlagUpdate {
+  otFired: boolean;
+  interval: number | null;
+  firedCustomIds: Set<string>;
 }
 
 /**
- * Returns true if current IST time is between 07:00 and 20:00 (inclusive).
- * IST = UTC+5:30
+ * Persist fired-notification flags without clobbering a concurrent client
+ * write: re-read, merge monotonically, and write only if nothing changed in
+ * between (optimistic check on lastUpdated). lastUpdated is bumped by 1 so the
+ * client's next handshake adopts the server state (and its flags) instead of
+ * pushing back a copy that still says "not fired".
  */
-function isWithinISTWorkingHours(): boolean {
-  const nowUTC = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000; // +5:30
-  const nowIST = new Date(nowUTC.getTime() + istOffsetMs);
-  const istHour = nowIST.getUTCHours();
-  const istMinute = nowIST.getUTCMinutes();
-  const totalISTMinutes = istHour * 60 + istMinute;
-  // 07:00 = 420 minutes, 20:00 = 1200 minutes
-  return totalISTMinutes >= 420 && totalISTMinutes < 1200;
+async function persistFlags(timerId: string, update: FlagUpdate): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fresh = await prisma.timerState.findUnique({
+      where: { id: timerId },
+      select: {
+        lastUpdated: true,
+        hasFiredOtNotification: true,
+        lastNotifiedInterval: true,
+        customNotifications: true,
+      },
+    });
+    if (!fresh) return;
+
+    const notifs = ((fresh.customNotifications as unknown as CustomNotification[]) || []).map((n) =>
+      update.firedCustomIds.has(n.id) ? { ...n, hasFired: true } : n,
+    );
+
+    const { count } = await prisma.timerState.updateMany({
+      where: { id: timerId, lastUpdated: fresh.lastUpdated },
+      data: {
+        hasFiredOtNotification: fresh.hasFiredOtNotification || update.otFired,
+        lastNotifiedInterval: Math.max(fresh.lastNotifiedInterval, update.interval ?? 0),
+        customNotifications: notifs as unknown as Prisma.InputJsonValue,
+        lastUpdated: fresh.lastUpdated + BigInt(1),
+      },
+    });
+    if (count > 0) return;
+  }
+  console.warn(`[cron/notify] Could not persist notification flags for timer ${timerId} (concurrent updates)`);
 }
 
 // ── Route ─────────────────────────────────────────────────────────────────────
@@ -52,9 +75,10 @@ function isWithinISTWorkingHours(): boolean {
  * GET and POST /api/cron/notify
  * Called every minute by an external cron scheduler.
  * Sends progress + completion push notifications for all active timers.
- * Only fires between IST 07:00–20:00.
+ * Only fires between 07:00–20:00 in EACH USER'S timezone.
  *
- * Secured by: Authorization: Bearer <CRON_SECRET> or ?secret=<CRON_SECRET>
+ * Secured by: Authorization: Bearer <CRON_SECRET>
+ * (?secret=<CRON_SECRET> still works but is deprecated — it leaks into logs.)
  */
 export async function GET(req: Request) {
   return handleNotify(req);
@@ -66,37 +90,21 @@ export async function POST(req: Request) {
 
 async function handleNotify(req: Request) {
   // 1. Auth check
-  const authHeader = req.headers.get("authorization");
-  const { searchParams } = new URL(req.url);
-  const querySecret = searchParams.get("secret");
-  const cronSecret = process.env.CRON_SECRET;
-
-  const isAuthorized =
-    cronSecret &&
-    (authHeader === `Bearer ${cronSecret}` || querySecret === cronSecret);
-
-  if (!isAuthorized) {
+  if (!isCronAuthorized(req, { allowQuerySecret: true, route: "cron/notify" })) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // 2. IST window check
-  if (!isWithinISTWorkingHours()) {
-    return NextResponse.json({
-      skipped: true,
-      reason: "Outside IST 07:00–20:00 window",
-    });
   }
 
   const nowMs = Date.now();
 
   try {
-    // 3. Fetch all active timers with user notification prefs
+    // 2. Fetch all active timers with user notification prefs
     const activeTimers = await prisma.timerState.findMany({
       where: { isActive: true },
       include: {
         user: {
           select: {
             email: true,
+            timezone: true,
             notificationsEnabled: true,
             notifyOnCompletion: true,
             notifyConstant: true,
@@ -108,6 +116,7 @@ async function handleNotify(req: Request) {
 
     const results = {
       processed: 0,
+      skippedOutsideWindow: 0,
       completionSent: 0,
       progressSent: 0,
       errors: 0,
@@ -119,6 +128,14 @@ async function handleNotify(req: Request) {
       const { user } = timer;
       if (!user.notificationsEnabled || !user.email) continue;
 
+      // 3. Per-user local-time window
+      const tz = safeTimeZone(user.timezone);
+      const localMin = minutesOfDayInTz(nowMs, tz);
+      if (localMin < WINDOW_START_MIN || localMin >= WINDOW_END_MIN) {
+        results.skippedOutsideWindow++;
+        continue;
+      }
+
       const lastStatusChangeMs = timer.lastStatusChange
         ? Number(timer.lastStatusChange)
         : 0;
@@ -129,6 +146,8 @@ async function handleNotify(req: Request) {
       const totalWorkNow = Number(timer.accumulatedWorkMs) + currentSessionWork;
       const targetWorkMs = Number(timer.targetWorkMs);
 
+      const flags: FlagUpdate = { otFired: false, interval: null, firedCustomIds: new Set() };
+
       try {
         // ── Standard Completion Notification ───────────────────────────────────
         if (
@@ -138,22 +157,16 @@ async function handleNotify(req: Request) {
           targetWorkMs > 0 &&
           totalWorkNow >= targetWorkMs
         ) {
-          if (vibeServerClient) {
-            await vibeServerClient.notification({
-              notificationData: {
-                title: "Workday Complete! 🎉",
-                body: "You have completed your target hours and are now entering Overtime.",
-              },
-              externalUsers: [user.email],
-            });
+          if (
+            await push(
+              user.email,
+              "Workday Complete! 🎉",
+              "You have completed your target hours and are now entering Overtime.",
+            )
+          ) {
             results.completionSent++;
           }
-
-          // Mark as fired in DB
-          await prisma.timerState.update({
-            where: { id: timer.id },
-            data: { hasFiredOtNotification: true },
-          });
+          flags.otFired = true;
         }
 
         // ── Standard Progress / Interval Notification ─────────────────────────
@@ -163,132 +176,99 @@ async function handleNotify(req: Request) {
           targetWorkMs > 0 &&
           totalWorkNow < targetWorkMs
         ) {
-          const intervalMs = (user.notifyInterval ?? 30) * 60 * 1000;
+          const intervalMs = Math.max(1, user.notifyInterval ?? 30) * 60 * 1000;
           const currentMultiple = Math.floor(totalWorkNow / intervalMs);
           const lastNotified = timer.lastNotifiedInterval ?? 0;
 
           if (currentMultiple > lastNotified) {
             const remaining = targetWorkMs - totalWorkNow;
-
-            if (vibeServerClient) {
-              await vibeServerClient.notification({
-                notificationData: {
-                  title: "Work Tracker Progress ⏱️",
-                  body: `You have completed ${formatShortTime(totalWorkNow)}, ${formatShortTime(remaining)} left.`,
-                },
-                externalUsers: [user.email],
-              });
+            if (
+              await push(
+                user.email,
+                "Work Tracker Progress ⏱️",
+                `You have completed ${formatShortTime(totalWorkNow)}, ${formatShortTime(remaining)} left.`,
+              )
+            ) {
               results.progressSent++;
             }
-
-            // Update lastNotifiedInterval in DB
-            await prisma.timerState.update({
-              where: { id: timer.id },
-              data: { lastNotifiedInterval: currentMultiple },
-            });
+            flags.interval = currentMultiple;
           }
         }
 
         // ── Custom Notifications from JSON List ──────────────────────────────
         const customNotifs =
           (timer.customNotifications as unknown as CustomNotification[]) || [];
-        let didChange = false;
-        const firedIds = new Set<string>();
 
         for (const notif of customNotifs) {
-          if (notif.hasFired || firedIds.has(notif.id)) continue;
+          if (!notif || notif.hasFired || flags.firedCustomIds.has(notif.id)) continue;
 
           if (notif.type === "time") {
-            const currentISTMin = timeStrToMinutes(getCurrentISTTimeStr());
-            const targetMin = timeStrToMinutes(notif.value);
-            // Trigger 1 minute early
-            if (currentISTMin >= (targetMin > 0 ? targetMin - 1 : 0)) {
-              if (vibeServerClient) {
-                await vibeServerClient.notification({
-                  notificationData: {
-                    title: "Clock Time Alert ⏰",
-                    body: notif.title || `It is now ${notif.value}.`,
-                  },
-                  externalUsers: [user.email],
-                });
+            // Wall-clock alert in the user's own timezone; trigger 1 minute early.
+            const targetMin = timeToMinutes(notif.value);
+            if (Number.isFinite(targetMin) && localMin >= (targetMin > 0 ? targetMin - 1 : 0)) {
+              if (await push(user.email, "Clock Time Alert ⏰", notif.title || `It is now ${notif.value}.`)) {
                 results.progressSent++;
               }
-              firedIds.add(notif.id);
-              didChange = true;
+              flags.firedCustomIds.add(notif.id);
             }
           } else if (notif.type === "complete") {
             const targetMs = timeStrToMs(notif.value);
             // Trigger 1 minute (60,000 ms) early
             if (targetMs > 0 && totalWorkNow >= targetMs - 60000) {
-              if (vibeServerClient) {
-                await vibeServerClient.notification({
-                  notificationData: {
-                    title: "Goal Completed! 🎉",
-                    body: `You completed your ${formatShortTime(targetMs)} target.`,
-                  },
-                  externalUsers: [user.email],
-                });
+              if (
+                await push(user.email, "Goal Completed! 🎉", `You completed your ${formatShortTime(targetMs)} target.`)
+              ) {
                 results.completionSent++;
               }
-              firedIds.add(notif.id);
-              didChange = true;
+              flags.firedCustomIds.add(notif.id);
             }
           } else if (notif.type === "overtime") {
             const otMs = totalWorkNow - targetWorkMs;
             const otThresholdMs = timeStrToMs(notif.value);
             // Trigger 1 minute (60,000 ms) early
-            if (otMs >= otThresholdMs - 60000) {
-              if (vibeServerClient) {
-                await vibeServerClient.notification({
-                  notificationData: {
-                    title: "Overtime Alert! ⏱️",
-                    body: `Your Overtime has reached ${formatShortTime(otThresholdMs)}.`,
-                  },
-                  externalUsers: [user.email],
-                });
+            if (Number.isFinite(otThresholdMs) && otMs >= otThresholdMs - 60000) {
+              if (
+                await push(
+                  user.email,
+                  "Overtime Alert! ⏱️",
+                  `Your Overtime has reached ${formatShortTime(otThresholdMs)}.`,
+                )
+              ) {
                 results.progressSent++;
               }
-              firedIds.add(notif.id);
-              didChange = true;
+              flags.firedCustomIds.add(notif.id);
             }
           } else if (notif.type === "punch_out") {
             if (timer.status === "break" && lastStatusChangeMs) {
               const breakDurationMs = nowMs - lastStatusChangeMs;
               const thresholdMs = timeStrToMs(notif.value);
               // Trigger 1 minute (60,000 ms) early
-              if (breakDurationMs >= thresholdMs - 60000) {
-                if (vibeServerClient) {
-                  await vibeServerClient.notification({
-                    notificationData: {
-                      title: "Break Time Alert! ⏱️",
-                      body: `You have been punched out/on break for ${formatShortTime(thresholdMs)}.`,
-                    },
-                    externalUsers: [user.email],
-                  });
+              if (Number.isFinite(thresholdMs) && breakDurationMs >= thresholdMs - 60000) {
+                if (
+                  await push(
+                    user.email,
+                    "Break Time Alert! ⏱️",
+                    `You have been punched out/on break for ${formatShortTime(thresholdMs)}.`,
+                  )
+                ) {
                   results.progressSent++;
                 }
-                firedIds.add(notif.id);
-                didChange = true;
+                flags.firedCustomIds.add(notif.id);
               }
             }
           }
         }
 
-        if (didChange) {
-          const updatedNotifs = customNotifs.map((n) => {
-            if (firedIds.has(n.id)) {
-              return { ...n, hasFired: true };
-            }
-            return n;
-          });
-          await prisma.timerState.update({
-            where: { id: timer.id },
-            data: { customNotifications: updatedNotifs as any },
-          });
+        if (flags.otFired || flags.interval !== null || flags.firedCustomIds.size > 0) {
+          await persistFlags(timer.id, flags);
         }
       } catch (err) {
         console.error(`[cron/notify] Error processing timer ${timer.id}:`, err);
         results.errors++;
+        // Still record what was already sent so it doesn't fire again.
+        if (flags.otFired || flags.interval !== null || flags.firedCustomIds.size > 0) {
+          await persistFlags(timer.id, flags).catch(() => {});
+        }
       }
     }
 

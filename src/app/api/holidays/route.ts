@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { getHolidays } from "@/lib/api-services";
 
+/**
+ * GET /api/holidays?startDate=&endDate=&userId=
+ * The user's effective holidays (admin list, or their own list when they
+ * opted out of the server policy) plus approved leave days (isLeave: true).
+ */
 export async function GET(req: Request) {
   try {
     const session = await auth();
@@ -10,44 +15,14 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
-    const startDate = searchParams.get("startDate");
-    const endDate = searchParams.get("endDate");
-    const targetUserId = searchParams.get("userId") || session.user.id;
+    const startDate = searchParams.get("startDate") || undefined;
+    const endDate = searchParams.get("endDate") || undefined;
+    const requestedUserId = searchParams.get("userId");
+    // Only admins may look at another user's holiday list.
+    const targetUserId =
+      requestedUserId && session.user.isAdmin ? requestedUserId : session.user.id;
 
-    let whereClause: Record<string, unknown> = {};
-
-    if (startDate && endDate) {
-      const start = new Date(startDate);
-      const end = new Date(endDate);
-      if (!isNaN(start.getTime()) && !isNaN(end.getTime())) {
-        whereClause = {
-          date: {
-            gte: start,
-            lte: end,
-          },
-        };
-      }
-    }
-
-    const targetUser = await prisma.user.findUnique({
-      where: { id: targetUserId },
-      select: { useServerPolicy: true },
-    });
-
-    if (targetUser && !targetUser.useServerPolicy) {
-      const userHolidays = await prisma.userHoliday.findMany({
-        where: { userId: targetUserId, ...whereClause },
-        orderBy: { date: "desc" },
-      });
-      return NextResponse.json(userHolidays);
-    }
-
-    const holidays = await prisma.holiday.findMany({
-      where: whereClause,
-      orderBy: { date: "desc" },
-    });
-
-    return NextResponse.json(holidays);
+    return NextResponse.json(await getHolidays(targetUserId, startDate, endDate));
   } catch (error) {
     console.error("Fetch holidays error:", error);
     return NextResponse.json(
