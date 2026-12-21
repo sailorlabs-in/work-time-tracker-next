@@ -1,5 +1,5 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+// Usage: node scripts/check-users.js — lists users (no password hashes).
+const { prisma } = require("./_prisma");
 
 async function main() {
   const users = await prisma.user.findMany({
