@@ -26,7 +26,7 @@ import DayNoteSection from "./DayNoteSection";
 import DayTimelineView from "./DayTimelineView";
 import SessionListEditor from "./SessionListEditor";
 import type { CalendarEvent } from "./types";
-import type { Leave } from "@/types/leave";
+import { formatLeaveDays, formatLeaveRange, type Leave } from "@/types/leave";
 
 // Kept so existing `import { ConfirmationModal } from ".../DayDetailModal"` keeps working.
 export { ConfirmationModal };
@@ -348,20 +348,24 @@ export default function DayDetailModal({
           )}
 
           {leave ? (
-            <button
-              type="button"
-              className="day-modal-leave"
-              onClick={() => onOpenLeave?.(leave)}
-              disabled={!onOpenLeave}
-              aria-label={`Leave: ${leave.reason}. Show details`}
-            >
-              <RiSuitcaseLine size={18} aria-hidden="true" />
-              <span className="day-modal-leave-text">
-                <strong>On leave</strong>
-                <span>{leave.reason}</span>
-              </span>
-              {onOpenLeave && <span className="day-modal-leave-more">Details</span>}
-            </button>
+            <div className="day-modal-notes-section day-modal-leave-section">
+              <div className="dm-notes-header">
+                <span className="dm-notes-title">
+                  <span className="dm-leave-dot" aria-hidden="true" /> On leave
+                </span>
+                {onOpenLeave && (
+                  <button type="button" className="dm-notes-action-btn" onClick={() => onOpenLeave(leave)}>
+                    Details
+                  </button>
+                )}
+              </div>
+              <p className="dm-notes-content has-note">{leave.reason}</p>
+              {leave.startDate !== leave.endDate && (
+                <p className="dm-leave-span">
+                  Part of {formatLeaveRange(leave.startDate, leave.endDate)}, {formatLeaveDays(leave.days)}
+                </p>
+              )}
+            </div>
           ) : (
             onMarkLeave && (
               <button type="button" className="day-modal-mark-leave" onClick={onMarkLeave}>

@@ -940,65 +940,29 @@
   color: #fff;
 }
 
-/* Leave strip in the day modal (opens the leave details) */
-.day-modal-leave {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--danger-border);
-  border-left: 3px solid var(--danger);
-  background: var(--danger-bg);
-  color: var(--text-main);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--transition);
+/* Leave block in the day modal: same shell as the Day Note section, red only as a marker */
+.day-modal-leave-section {
+  margin-bottom: 0;
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger) 5%, var(--slate-bg));
 
-  > svg {
-    color: var(--danger);
-    flex-shrink: 0;
-  }
-
-  &:hover:not(:disabled) {
-    background: rgba(229, 77, 77, 0.14);
-  }
-
-  &:disabled {
-    cursor: default;
+  .dm-notes-content {
+    color: var(--text-main);
+    font-size: 0.92rem;
   }
 }
 
-.day-modal-leave-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-
-  strong {
-    font-size: 0.8rem;
-    color: var(--danger);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  span {
-    font-size: 0.88rem;
-    color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+.dm-leave-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-bg);
 }
 
-.day-modal-leave-more {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--danger);
-  flex-shrink: 0;
+.dm-leave-span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .day-modal-mark-leave {

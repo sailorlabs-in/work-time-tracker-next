@@ -15,7 +15,7 @@ import { ConfirmationModal } from "@/components/ConfirmationModal";
 import LeaveFormModal from "@/components/leave/LeaveFormModal";
 import { readResponseError, useFetchJson } from "@/hooks/useFetchJson";
 import { useTodayKey } from "@/hooks/useNow";
-import { formatLeaveDays, formatLeaveRange, type Leave } from "@/types/leave";
+import { describeWhen, formatLeaveRange, leafParts, monthHeading, type Leave } from "@/types/leave";
 
 type Message = { type: "success" | "error"; text: string } | null;
 type History = "recent" | "year" | "prevYear";
@@ -43,6 +43,14 @@ export default function LeaveClient() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
   const leaves = data?.leaves ?? [];
+  // Newest first (as the API sends them), grouped by the month each leave starts in.
+  const groups: { month: string; heading: string; items: Leave[] }[] = [];
+  for (const l of leaves) {
+    const month = l.startDate.slice(0, 7);
+    const last = groups[groups.length - 1];
+    if (last?.month === month) last.items.push(l);
+    else groups.push({ month, heading: monthHeading(l.startDate), items: [l] });
+  }
 
   const confirmRemove = async () => {
     if (!toRemove) return;
@@ -140,44 +148,65 @@ export default function LeaveClient() {
           </div>
         )}
 
-        {leaves.length > 0 && (
-          <ul className={`leave-list ${loading ? "is-refreshing" : ""}`} aria-busy={loading}>
-            {leaves.map((l) => {
-              const range = formatLeaveRange(l.startDate, l.endDate);
-              return (
-                <li key={l.id} className={`leave-item ${highlightId === l.id ? "is-new" : ""}`}>
-                  <div className="leave-item-main">
-                    <div className="leave-item-dates">
-                      <strong>{range}</strong>
-                      <span className="text-muted">{formatLeaveDays(l.days)}</span>
-                    </div>
-                    <div className="leave-item-actions">
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => {
-                          setMessage(null);
-                          setForm({ leave: l });
-                        }}
-                        aria-label={`Edit leave for ${range}`}
+        {groups.length > 0 && (
+          <div className={`leave-months ${loading ? "is-refreshing" : ""}`} aria-busy={loading}>
+            {groups.map((g) => (
+              <section key={g.month} className="leave-month" aria-labelledby={`${ids}-m-${g.month}`}>
+                <h3 id={`${ids}-m-${g.month}`} className="leave-month-title">
+                  {g.heading}
+                </h3>
+                <ul className="leave-rows">
+                  {g.items.map((l) => {
+                    const range = formatLeaveRange(l.startDate, l.endDate);
+                    const leaf = leafParts(l.startDate, l.endDate);
+                    const past = todayKey !== null && l.endDate < todayKey;
+                    return (
+                      <li
+                        key={l.id}
+                        className={`leave-row${past ? " is-past" : ""}${highlightId === l.id ? " is-new" : ""}`}
                       >
-                        <RiEditLine size={15} aria-hidden="true" /> Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-danger-small"
-                        onClick={() => setToRemove(l)}
-                        aria-label={`Remove leave for ${range}`}
-                      >
-                        <RiDeleteBinLine size={15} aria-hidden="true" /> Remove
-                      </button>
-                    </div>
-                  </div>
-                  <p className="leave-reason-text">{l.reason}</p>
-                </li>
-              );
-            })}
-          </ul>
+                        <div className="leave-leaf" aria-hidden="true">
+                          <span className="leave-leaf-month">{leaf.month}</span>
+                          <span className={`leave-leaf-day${leaf.isRange ? " is-range" : ""}`}>{leaf.day}</span>
+                          <span className="leave-leaf-sub">{leaf.sub}</span>
+                        </div>
+                        <div className="leave-row-body">
+                          <p className="leave-row-reason">{l.reason}</p>
+                          <p className="leave-row-when">
+                            <span className="sr-only">{range}. </span>
+                            {describeWhen(l, todayKey)}
+                          </p>
+                        </div>
+                        <div className="leave-row-actions">
+                          <button
+                            type="button"
+                            className="leave-icon-btn"
+                            onClick={() => {
+                              setMessage(null);
+                              setForm({ leave: l });
+                            }}
+                            aria-label={`Edit leave for ${range}`}
+                            title="Edit"
+                          >
+                            <RiEditLine size={17} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="leave-icon-btn is-danger"
+                            onClick={() => setToRemove(l)}
+                            aria-label={`Remove leave for ${range}`}
+                            title="Remove"
+                          >
+                            <RiDeleteBinLine size={17} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+          </div>
         )}
       </section>
 
