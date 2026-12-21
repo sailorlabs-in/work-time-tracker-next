@@ -18,6 +18,7 @@ import { useDialog } from "@/hooks/useDialog";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { buildDayTimeline, type TimelineItem } from "./dayTimeline";
 import { computeDayBalance, eventDayKey, holidayDurationLabel, keyToLocalDate } from "./dayStats";
+import { isUnpaidLeave } from "./holidayHelpers";
 import { genId, toBulkPayload, validateSessions, type EditableSession } from "./sessionEditing";
 import { useUndoableAction, UNDO_WINDOW_MS } from "./useUndoableAction";
 import { notifyWorklogChanged, readError } from "./worklogSync";
@@ -34,7 +35,13 @@ interface Props {
   events: CalendarEvent[];
   timeFormat: string;
   workDurationMs?: number;
-  holiday?: { name: string; durationMinutes: number | null };
+  holiday?: {
+    name: string;
+    durationMinutes: number | null;
+    isLeave?: boolean;
+    leaveType?: string;
+    dayPart?: string;
+  };
   note?: string;
   weekendPolicy?: WeekendPolicyData;
   onClose: () => void;
@@ -182,7 +189,8 @@ export default function DayDetailModal({
   const commitDeleteSession = useCallback(
     async (logId: string) => {
       try {
-        const res = await fetch(`/api/worklog/${encodeURIComponent(logId)}`, {
+        const qs = adminUserId ? `?targetUserId=${encodeURIComponent(adminUserId)}` : "";
+        const res = await fetch(`/api/worklog/${encodeURIComponent(logId)}${qs}`, {
           method: "DELETE",
           keepalive: true,
         });
@@ -198,7 +206,7 @@ export default function DayDetailModal({
         setErrorMsg("Network error. Please check your connection.");
       }
     },
-    [afterChange, unhideLogs],
+    [adminUserId, afterChange, unhideLogs],
   );
 
   const requestDeleteSession = (item: TimelineItem) => {
@@ -289,11 +297,16 @@ export default function DayDetailModal({
           <div className="day-modal-title-block">
             <h2 className="day-modal-date" id={titleId}>
               {displayDate}
-              {holiday && holiday.durationMinutes === null && (
+              {holiday && holiday.isLeave && (
+                <span className={`dmt-chip ${isUnpaidLeave(holiday) ? "dmt-leave-unpaid" : "dmt-leave-paid"}`}>
+                  {holiday.name}
+                </span>
+              )}
+              {holiday && !holiday.isLeave && holiday.durationMinutes === null && (
                 <span className="dmt-chip dmt-holiday-full">{holiday.name}</span>
               )}
               {isOffDay && !holiday && <span className="dmt-chip dmt-holiday-full">Work-Off</span>}
-              {holiday && holiday.durationMinutes !== null && (
+              {holiday && !holiday.isLeave && holiday.durationMinutes !== null && (
                 <span className="dmt-holiday-partial dmt-chip">
                   {holiday.name} ({holidayDurationLabel(holiday.durationMinutes)})
                 </span>
@@ -432,8 +445,7 @@ export default function DayDetailModal({
               <DayTimelineView
                 timeline={timeline}
                 timeFormat={timeFormat}
-                // Single-session delete is only available for your own logs
-                onDeleteSession={adminUserId ? undefined : requestDeleteSession}
+                onDeleteSession={requestDeleteSession}
               />
             </>
           )}

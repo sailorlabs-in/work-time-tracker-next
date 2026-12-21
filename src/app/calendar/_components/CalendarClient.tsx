@@ -23,6 +23,7 @@ import {
   summarizeByDay,
 } from "./dayStats";
 import { buildMonthReport, dailyTotalsCsv, downloadTextFile, sessionsCsv, type MonthReport } from "./monthReport";
+import { isUnpaidLeave, preserveHoliday } from "./holidayHelpers";
 import type { CalendarEvent, DayNote, Holiday } from "./types";
 
 export type { CalendarEvent, DayNote, Holiday, WorkLog } from "./types";
@@ -243,12 +244,7 @@ export default function CalendarClient({
             if (signal.aborted) return;
             if (policyData.weekendPolicy) setWeekendPolicy(policyData.weekendPolicy);
             if (Array.isArray(policyData.holidays)) {
-              nextHolidays = policyData.holidays.map((h: Holiday) => ({
-                id: h.id,
-                name: h.name,
-                date: h.date,
-                durationMinutes: h.durationMinutes,
-              }));
+              nextHolidays = policyData.holidays.map((h: Holiday) => preserveHoliday(h));
               setHolidays(nextHolidays);
             }
           } catch (err) {
@@ -473,6 +469,12 @@ export default function CalendarClient({
   // ── Day cell rendering ───────────────────────────────────────
   const dayCellClassNames = (arg: DayCellContentArg) => {
     const hol = holidaysMap[localDateKey(arg.date)];
+    if (hol?.isLeave) {
+      const classes = ["fc-leave-day"];
+      if (isUnpaidLeave(hol)) classes.push("fc-leave-unpaid");
+      if (hol.durationMinutes === null) classes.push("fc-leave-full");
+      return classes;
+    }
     if (hol && hol.durationMinutes === null) return ["fc-unavailable-day"];
     if (isWeekendOffDay(arg.date, weekendPolicy)) return ["fc-unavailable-day"];
     return [];
@@ -498,13 +500,18 @@ export default function CalendarClient({
 
     const note = notesMap[dateStr];
     const fullDate = arg.date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+    const leaveClass = hol?.isLeave
+      ? `has-holiday has-leave ${isUnpaidLeave(hol) ? "has-leave-unpaid" : "has-leave-paid"}`
+      : hol
+        ? "has-holiday"
+        : "";
 
     return (
       <div
-        className={`fc-day-cell-inner ${hol ? "has-holiday" : ""}`}
+        className={`fc-day-cell-inner ${leaveClass}`}
         role="button"
         tabIndex={isOffline ? -1 : 0}
-        aria-label={`Open ${fullDate}${summary && summary.workMs > 60000 ? `, ${msFmt(summary.workMs)} worked` : ""}`}
+        aria-label={`Open ${fullDate}${hol ? `, ${hol.name}` : ""}${summary && summary.workMs > 60000 ? `, ${msFmt(summary.workMs)} worked` : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           openDay(dateStr);
@@ -562,10 +569,22 @@ export default function CalendarClient({
         )}
         {hol && (
           <div className="doc-holiday-wrapper">
-            <div className={`doc-holiday ${hol.durationMinutes === null ? "doc-holiday-full" : "doc-holiday-partial"}`}>
-              {hol.durationMinutes !== null && <span>({holidayDurationLabel(hol.durationMinutes)}) </span>}
-              {hol.name}
-            </div>
+            {hol.isLeave ? (
+              <div
+                className={`doc-holiday doc-leave ${isUnpaidLeave(hol) ? "doc-leave-unpaid" : "doc-leave-paid"}`}
+                title={hol.name}
+              >
+                {hol.name}
+              </div>
+            ) : (
+              <div
+                className={`doc-holiday ${hol.durationMinutes === null ? "doc-holiday-full" : "doc-holiday-partial"}`}
+                title={hol.name}
+              >
+                {hol.durationMinutes !== null && <span>({holidayDurationLabel(hol.durationMinutes)}) </span>}
+                {hol.name}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -664,6 +683,23 @@ export default function CalendarClient({
           height="auto"
           nowIndicator={true}
         />
+        <div className="calendar-legend" aria-label="Calendar legend">
+          <span className="legend-item">
+            <i className="legend-dot-cal is-workoff" aria-hidden="true" /> Work-off
+          </span>
+          <span className="legend-item">
+            <i className="legend-dot-cal is-holiday" aria-hidden="true" /> Holiday
+          </span>
+          <span className="legend-item">
+            <i className="legend-dot-cal is-partial" aria-hidden="true" /> Partial holiday
+          </span>
+          <span className="legend-item">
+            <i className="legend-dot-cal is-leave-paid" aria-hidden="true" /> Approved leave
+          </span>
+          <span className="legend-item">
+            <i className="legend-dot-cal is-leave-unpaid" aria-hidden="true" /> Unpaid leave
+          </span>
+        </div>
       </div>
 
       {/* Day Detail Modal — never shown when offline */}

@@ -493,6 +493,84 @@
     .doc-holiday-partial {
       color: var(--accent-primary);
     }
+
+    .doc-leave {
+      font-style: normal;
+      font-weight: 600;
+      font-size: 0.68rem;
+      padding: 1px 6px;
+      border-radius: 4px;
+      display: inline-block;
+      max-width: 100%;
+    }
+
+    .doc-leave-paid {
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid rgba(46, 174, 91, 0.28);
+    }
+
+    .doc-leave-unpaid {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border: 1px solid rgba(212, 148, 58, 0.32);
+    }
+  }
+}
+
+.fc-leave-day {
+  background: var(--success-bg);
+  position: relative;
+
+  &.fc-leave-unpaid {
+    background: var(--warning-bg);
+  }
+}
+
+.calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 20px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-dot-cal {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    border: 1px solid transparent;
+
+    &.is-workoff {
+      background: var(--slate-bg);
+      border-color: var(--input-border);
+    }
+    &.is-holiday {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+    }
+    &.is-partial {
+      background: var(--accent-subtle);
+      border-color: var(--accent-subtle-border);
+    }
+    &.is-leave-paid {
+      background: var(--success-bg);
+      border-color: rgba(46, 174, 91, 0.35);
+    }
+    &.is-leave-unpaid {
+      background: var(--warning-bg);
+      border-color: rgba(212, 148, 58, 0.4);
+    }
   }
 }
 
@@ -833,6 +911,18 @@
 .dmt-chip.dmt-holiday-partial {
   background: var(--accent-subtle);
   color: var(--accent-primary);
+}
+
+.dmt-chip.dmt-leave-paid {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid rgba(46, 174, 91, 0.25);
+}
+
+.dmt-chip.dmt-leave-unpaid {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid rgba(212, 148, 58, 0.3);
 }
 
 .day-modal-empty {

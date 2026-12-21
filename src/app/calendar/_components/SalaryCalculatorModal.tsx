@@ -14,6 +14,7 @@ import { WeekendPolicyData, DEFAULT_WEEKEND_POLICY, isWeekendOffDay, getMonthWee
 import { roundOvertimeMinutes } from "@/lib/time";
 import { useDialog } from "@/hooks/useDialog";
 import { eventDayKey, storedDayKey } from "./dayStats";
+import { classifyPaidMonthOffs, isHalfDayEntry } from "./holidayHelpers";
 import type { CalendarEvent, Holiday } from "./types";
 
 // ─── Device-local storage (obfuscated, NOT encrypted) ─────────
@@ -131,20 +132,9 @@ export default function SalaryCalculatorModal({
 
     const monthHolidays = holidays.filter((h) => storedDayKey(h.date).startsWith(selectedMonth));
 
-    // 1. Classify Holidays & Extra Offs / Hours
-    let defaultExtraOffs = 0;
-    let defaultReducedHours = 0;
-
-    monthHolidays.forEach((h) => {
-      const isHalfDay = h.durationMinutes === 240 || (h.name && h.name.toLowerCase().includes("half day"));
-      if (h.durationMinutes === null) {
-        defaultExtraOffs += 1.0;
-      } else if (isHalfDay) {
-        defaultExtraOffs += 0.5;
-      } else {
-        defaultReducedHours += (h.durationMinutes || 0) / 60;
-      }
-    });
+    // 1. Classify Paid Holidays & Leaves (unpaid leave does NOT count as paid time off)
+    const { extraOffs: defaultExtraOffs, reducedHours: defaultReducedHours, paidByDay } =
+      classifyPaidMonthOffs(monthHolidays);
 
     // 2. Overtime & Leaves Daily Calculation
     let defaultOvertimeHours = 0;
@@ -157,10 +147,10 @@ export default function SalaryCalculatorModal({
       const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const dateObj = new Date(year, month - 1, d);
       const isOffDay = isWeekendOffDay(dateObj, weekendPolicy);
-      const holidayForDay = monthHolidays.find((h) => storedDayKey(h.date) === dateStr);
+      const holidayForDay = paidByDay[dateStr];
       
-      const isFullHoliday = holidayForDay && holidayForDay.durationMinutes === null;
-      const isHalfHoliday = holidayForDay && (holidayForDay.durationMinutes === 240 || (holidayForDay.name && holidayForDay.name.toLowerCase().includes("half day")));
+      const isFullHoliday = Boolean(holidayForDay && holidayForDay.durationMinutes === null);
+      const isHalfHoliday = Boolean(holidayForDay && isHalfDayEntry(holidayForDay));
 
       // Find work log events for this day
       const dayWorkEvents = workEventsByDay[dateStr] || [];
