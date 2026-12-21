@@ -1,145 +1,102 @@
 # Work Time Tracker
 
-A modern time tracking application built with Next.js, Prisma, and NextAuth. Track your work hours, manage worklogs, and visualize your productivity with an interactive calendar.
+Track working hours with a punch-in/punch-out timer, review them on a calendar,
+manage leave, and see trends over time. Built with Next.js, Prisma (PostgreSQL)
+and NextAuth.
 
 ## Features
 
-- ⏱️ **Work Timer** - Track your work hours with a built-in timer
-- 📊 **Dashboard** - View your productivity statistics at a glance
-- 📅 **Calendar View** - Visualize your worklogs on an interactive calendar
-- 🔐 **Authentication** - Secure user authentication with NextAuth
-- 🔄 **Timer Sync** - Sync your timer data across devices
-- 📝 **Worklog Management** - Create, edit, and delete worklog entries
+- **Work timer**: punch in/out with breaks, overtime milestones, custom alerts,
+  and the keyboard shortcut **Alt+P**. Works offline: changes are queued and
+  synced when you're back online, and stay in sync across open tabs.
+- **Forgotten timer recovery**: if a timer is left running overnight you pick
+  the real end time; work is never deleted automatically.
+- **Calendar**: monthly view with day details, manual entry, session editing
+  with undo, salary calculator, CSV export and a printable monthly report.
+- **Leave**: request full or half days off. Admins approve or reject requests,
+  and approved leave counts as time off in all expected-hours calculations.
+- **Insights**: worked vs. expected hours, weekly trends, overtime, and
+  start/end times.
+- **Admin panel**: user timelogs, push notifications, admins, holidays and
+  weekend policy, leave approvals, sign-up policy (allowed email domains,
+  email verification) and an audit log of every change.
+- **Accounts**: email verification and password reset by email (SMTP).
+- **Time zones**: each user's own time zone decides what "today" is, both in
+  the app and in the cron jobs.
 
-## Tech Stack
+## Tech stack
 
-- **Frontend**: Next.js 16, React 19, Tailwind CSS
-- **Backend**: Next.js API Routes
-- **Database**: SQLite with Prisma ORM
-- **Authentication**: NextAuth.js
-- **Calendar**: FullCalendar
-- **Language**: TypeScript
+Next.js 16 (App Router) · React 19 · TypeScript · Prisma 7 + PostgreSQL ·
+NextAuth v5 (credentials, JWT) · FullCalendar · SCSS · zod · nodemailer
 
-## Prerequisites
+## Getting started
 
-Before you begin, ensure you have the following installed:
+Requirements: Node.js 20+, PostgreSQL 14+.
 
-- Node.js 18.x or later
-- npm, yarn, pnpm, or bun
-
-## Installation
-
-1. Clone the repository:
-
-```
-bash
-git clone <repository-url>
-cd work-time-tracker-next
-```
-
-2. Install dependencies:
-
-```
-bash
+```bash
 npm install
-# or
-yarn install
-# or
-pnpm install
-# or
-bun install
+cp sample.env .env          # then fill in the values
+npx prisma migrate deploy   # apply migrations
+npm run dev                 # http://localhost:3100
 ```
 
-3. Set up the database:
+Make an existing user an admin with `node scripts/promote-user.js you@example.com`
+(`demote-user.js` does the reverse; `check-users.js` lists users).
+
+### Environment variables
+
+See [sample.env](sample.env) for the full list. The important ones:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `NEXTAUTH_SECRET` | Session signing secret (`openssl rand -base64 32`) |
+| `CRON_SECRET` | Bearer token the external scheduler sends to `/api/cron/*` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Outgoing email. Without `SMTP_HOST`, emails are printed to the server log |
+| `APP_URL` | Public URL used in email links (falls back to `NEXTAUTH_URL`) |
+| `NEXT_PUBLIC_NOTIFICATION_*`, `NOTIFICATION_SECRET_KEY` | Push notifications (vibe-message) |
+
+### Scheduled jobs
+
+Call these with `Authorization: Bearer $CRON_SECRET`:
+
+| Endpoint | Schedule | What it does |
+| --- | --- | --- |
+| `POST /api/cron/notify` | every minute | Progress, completion and custom push notifications (07:00–20:00 in each user's time zone) |
+| `POST /api/cron/auto-stop` | hourly, e.g. `5 * * * *` | Stops timers still running at the end of the user's day (23:59 in their time zone) |
+| `POST /api/cron/forgotten-timer-reminder` | hourly | Morning reminder (08:00–11:00 local) for users whose timer was auto-stopped |
+| `POST /api/cron/sync-db` | optional | Copies prod data to a dev/backup database |
+
+`?secret=` in the query string still works for `/api/cron/notify` but is
+deprecated, because URLs end up in logs.
+
+## Scripts
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Development server on port 3100 |
+| `npm run build` / `npm start` | Production build / server (standalone output) |
+| `npm run lint` | ESLint |
+
+## Project structure
 
 ```
-bash
-npx prisma migrate dev
+prisma/              schema.prisma + migrations
+public/              sw.js (offline cache + push), manifest, icons
+src/app/             App Router pages and API routes (src/app/api)
+src/components/      Shared UI (Navbar, ConfirmationModal, banners…)
+src/hooks/           useWorkTimer (+ pure timerLogic), useDialog, useNow…
+src/lib/             Server and shared helpers: time/timezone, validation,
+                     auth, audit, email, offline queue, leave, insights
+src/styles/          SCSS partials (base, components, layout, pages)
+src/types/           Shared TypeScript types
 ```
 
-## Running the Development Server
+## Deployment
 
-Start the development server:
-
-```
-bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
-
-Open [http://localhost:3000](http://localhost:3000) in your browser to see the application.
-
-## Building for Production
-
-Build the application for production:
-
-```
-bash
-npm run build
-# or
-yarn build
-# or
-pnpm build
-# or
-bun build
-```
-
-Start the production server:
-
-```
-bash
-npm start
-# or
-yarn start
-# or
-pnpm start
-# or
-bun start
-```
-
-## Project Structure
-
-```
-work-time-tracker-next/
-├── prisma/
-│   ├── schema.prisma      # Database schema
-│   └── migrations/       # Database migrations
-├── public/               # Static assets
-├── scripts/              # Deployment scripts
-├── src/
-│   ├── app/              # Next.js App Router pages
-│   │   ├── api/          # API routes
-│   │   ├── calendar/     # Calendar page
-│   │   ├── dashboard/    # Dashboard page
-│   │   ├── login/        # Login page
-│   │   └── register/     # Registration page
-│   ├── components/       # React components
-│   ├── hooks/            # Custom React hooks
-│   ├── lib/              # Utility libraries
-│   └── types/            # TypeScript type definitions
-├── docker-compose.yml    # Docker configuration
-├── Dockerfile            # Docker image definition
-├── eslint.config.mjs     # ESLint configuration
-├── next.config.ts        # Next.js configuration
-├── package.json          # Project dependencies
-├── postcss.config.mjs    # PostCSS configuration
-├── prisma.config.ts     # Prisma configuration
-└── tsconfig.json        # TypeScript configuration
-```
+See [deploy.md](deploy.md) (Docker Compose). After deploying a release that
+contains new migrations, run `npx prisma migrate deploy`.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- [Next.js](https://nextjs.org)
-- [Prisma](https://www.prisma.io)
-- [NextAuth.js](https://next-auth.js.org)
-- [Tailwind CSS](https://tailwindcss.com)
-- [FullCalendar](https://fullcalendar.io)
+MIT. See [LICENSE](LICENSE).
