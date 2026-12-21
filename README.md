@@ -12,7 +12,8 @@ and NextAuth.
 - **Forgotten timer recovery**: if a timer is left running overnight you pick
   the real end time; work is never deleted automatically.
 - **Calendar**: monthly view with day details, manual entry, session editing
-  with undo, salary calculator, CSV export and a printable monthly report.
+  with undo, salary calculator, and a day-by-day work report for any period,
+  downloadable as PDF or Excel (with live formulas).
 - **Leave**: mark a day or range as leave with a short reason. The days turn
   red on the calendar (click the reason to see it in full). It's only a
   marker: hours, salary and insights are unchanged, since a day without work

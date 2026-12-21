@@ -4,13 +4,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import dynamic from "next/dynamic";
 import type { DatesSetArg, DayCellContentArg, EventClickArg } from "@fullcalendar/core";
 import type { DateClickArg } from "@fullcalendar/interaction";
-import { RiCloseLine, RiErrorWarningLine, RiWifiOffLine } from "@remixicon/react";
+import { RiCloseLine, RiDownload2Line, RiErrorWarningLine, RiWifiOffLine } from "@remixicon/react";
 import DayDetailModal from "./DayDetailModal";
 import ManualEntryPanel from "./ManualEntryPanel";
 import SalaryCalculatorModal from "./SalaryCalculatorModal";
 import CalendarSkeleton from "./CalendarSkeleton";
-import ExportMenu from "./ExportMenu";
-import MonthPrintReport from "./MonthPrintReport";
+import ExportDialog from "./ExportDialog";
 import LeaveFormModal from "@/components/leave/LeaveFormModal";
 import LeaveDetailModal from "@/components/leave/LeaveDetailModal";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
@@ -25,7 +24,7 @@ import {
   storedDayKey,
   summarizeByDay,
 } from "./dayStats";
-import { buildMonthReport, dailyTotalsCsv, downloadTextFile, sessionsCsv, type MonthReport } from "./monthReport";
+import { buildWorkReport, type ExportOptions, type WorkReport } from "./exportReport";
 import { preserveHoliday } from "./holidayHelpers";
 import type { CalendarEvent, DayNote, Holiday } from "./types";
 import { shortReason, type Leave } from "@/types/leave";
@@ -57,7 +56,7 @@ interface CalendarClientProps {
   initialRange?: { start: string; end: string };
   /** When set, the calendar shows (and edits) this user's data. */
   adminUserId?: string;
-  /** Shown on the printed report, e.g. the user being viewed. */
+  /** Shown on exported reports, e.g. the user being viewed. */
   subjectName?: string;
   timeFormat?: string;
   workDurationMs?: number;
@@ -104,12 +103,6 @@ function localMidnightIso(key: string): string {
   const sign = offsetMin >= 0 ? "+" : "-";
   const abs = Math.abs(offsetMin);
   return `${key}T00:00:00${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
-}
-
-function monthBounds(month: string): { first: string; last: string } {
-  const [y, m] = month.split("-").map(Number);
-  const days = new Date(y, m, 0).getDate();
-  return { first: `${month}-01`, last: `${month}-${String(days).padStart(2, "0")}` };
 }
 
 interface VisibleRange {
@@ -182,8 +175,7 @@ export default function CalendarClient({
   const [leaveForm, setLeaveForm] = useState<{ leave?: Leave; date?: string } | null>(null);
   const nowMs = useMinuteNow();
   const [currentMonth, setCurrentMonth] = useState<string>("");
-  const [printReport, setPrintReport] = useState<MonthReport | null>(null);
-  const [exportError, setExportError] = useState("");
+  const [showExport, setShowExport] = useState(false);
 
   // Offline SSR fallback via useSyncExternalStore (no hydration mismatch, no setState in effect).
   const cachedRaw = useSyncExternalStore(emptySubscribe, getClientCacheRaw, getServerCacheRaw);
@@ -460,78 +452,63 @@ export default function CalendarClient({
     };
   }, [events, currentMonth, nowMs]);
 
-  // ── Export / print ───────────────────────────────────────────
-  const monthLabel = useMemo(() => {
-    if (!currentMonth) return "this month";
-    const [y, m] = currentMonth.split("-").map(Number);
-    return new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
-  }, [currentMonth]);
-
-  /** Events for the whole visible month (fetched if only part of it is loaded, e.g. week view). */
-  const eventsForMonth = useCallback(
-    async (month: string): Promise<CalendarEvent[]> => {
-      const { first, last } = monthBounds(month);
-      const r = rangeRef.current;
-      if ((r && r.first <= first && r.last >= last) || isOffline) return dataRef.current.events;
-      const res = await fetch(logsUrl(localMidnightIso(first), localMidnightIso(addDaysToKey(last, 1))));
-      if (!res.ok) throw new Error("fetch failed");
-      const data = await res.json();
-      return Array.isArray(data) ? data : data.events || [];
-    },
-    [isOffline, logsUrl],
-  );
-
-  const buildReport = useCallback(
-    async (): Promise<MonthReport | null> => {
-      if (!currentMonth) return null;
-      setExportError("");
-      try {
-        const monthEvents = await eventsForMonth(currentMonth);
-        return buildMonthReport({
-          month: currentMonth,
-          events: monthEvents,
-          holidaysByDay: holidaysMap,
-          notesByDay: notesMap,
-          weekendPolicy,
-          workDurationMs,
-          timeFormat: fmt,
-        });
-      } catch {
-        setExportError("Couldn't load the full month for export. Please try again.");
-        return null;
+  // ── Export (PDF / Excel) ─────────────────────────────────────
+  /** Fetches everything a report needs for [from, to] and builds it. */
+  const loadExportReport = useCallback(
+    async (from: string, to: string, options: ExportOptions): Promise<WorkReport> => {
+      const startIso = localMidnightIso(from);
+      const endIso = localMidnightIso(addDaysToKey(to, 1));
+      const policyParams = new URLSearchParams({ startDate: startIso, endDate: endIso });
+      const leaveParams = new URLSearchParams({ from, to });
+      if (adminUserId) {
+        policyParams.set("userId", adminUserId);
+        leaveParams.set("userId", adminUserId);
       }
+
+      const [logsRes, policyRes, leaveRes] = await Promise.all([
+        fetch(logsUrl(startIso, endIso)),
+        fetch(`/api/user/effective-policy?${policyParams.toString()}`),
+        options.includeLeave ? fetch(`/api/leave?${leaveParams.toString()}`) : Promise.resolve(null),
+      ]);
+      if (!logsRes.ok || !policyRes.ok || (leaveRes && !leaveRes.ok)) {
+        throw new Error("Couldn't load the work logs for this period. Please try again.");
+      }
+
+      const logsData = await logsRes.json();
+      const policyData = await policyRes.json();
+      const leaveData = leaveRes ? await leaveRes.json() : { leaves: [] };
+
+      const rangeEvents: CalendarEvent[] = Array.isArray(logsData) ? logsData : logsData.events || [];
+
+      const holidaysByDay: Record<string, Holiday> = {};
+      for (const h of (policyData.holidays || []) as Holiday[]) holidaysByDay[storedDayKey(h.date)] = h;
+
+      const notesByDay: Record<string, string> = {};
+      if (!adminUserId && Array.isArray(logsData.notes)) {
+        for (const n of logsData.notes as DayNote[]) notesByDay[storedDayKey(n.date)] = n.note;
+      }
+
+      const leavesByDay: Record<string, string> = {};
+      for (const l of (leaveData.leaves || []) as Leave[]) {
+        for (let k = l.startDate; k <= l.endDate; k = addDaysToKey(k, 1)) leavesByDay[k] = l.reason;
+      }
+
+      return buildWorkReport({
+        from,
+        to,
+        events: rangeEvents,
+        holidaysByDay,
+        notesByDay,
+        leavesByDay,
+        weekendPolicy: policyData.weekendPolicy || weekendPolicy,
+        workDurationMs,
+        timeFormat: fmt,
+        options,
+        subjectName,
+      });
     },
-    [currentMonth, eventsForMonth, holidaysMap, notesMap, weekendPolicy, workDurationMs, fmt],
+    [adminUserId, logsUrl, weekendPolicy, workDurationMs, fmt, subjectName],
   );
-
-  const fileBase = useMemo(() => {
-    const who = subjectName ? `${subjectName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-` : "";
-    return `${who}work-log-${currentMonth}`;
-  }, [subjectName, currentMonth]);
-
-  const exportSessions = async () => {
-    const report = await buildReport();
-    if (report) downloadTextFile(`${fileBase}-sessions.csv`, sessionsCsv(report));
-  };
-  const exportDaily = async () => {
-    const report = await buildReport();
-    if (report) downloadTextFile(`${fileBase}-daily-totals.csv`, dailyTotalsCsv(report));
-  };
-  const printMonth = async () => {
-    const report = await buildReport();
-    if (report) setPrintReport(report);
-  };
-
-  useEffect(() => {
-    if (!printReport) return;
-    const onAfterPrint = () => setPrintReport(null);
-    window.addEventListener("afterprint", onAfterPrint);
-    const frame = requestAnimationFrame(() => window.print());
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("afterprint", onAfterPrint);
-    };
-  }, [printReport]);
 
   // ── Day cell rendering ───────────────────────────────────────
   const dayCellClassNames = (arg: DayCellContentArg) => {
@@ -678,13 +655,15 @@ export default function CalendarClient({
               <span className="mini-stat-label">Avg / Day</span>
             </div>
           </div>
-          <ExportMenu
-            monthLabel={monthLabel}
-            disabled={!currentMonth}
-            onExportSessions={exportSessions}
-            onExportDaily={exportDaily}
-            onPrint={printMonth}
-          />
+          <button
+            type="button"
+            className="btn-add-record calendar-export-btn"
+            onClick={() => setShowExport(true)}
+            disabled={isOffline}
+            title={isOffline ? "Exporting needs a connection" : "Download a PDF or Excel report"}
+          >
+            <RiDownload2Line size={16} aria-hidden="true" /> Export
+          </button>
           {!adminUserId && (
             <button
               type="button"
@@ -719,12 +698,12 @@ export default function CalendarClient({
         </div>
       )}
 
-      {!isOffline && (loadError || exportError) && (
+      {!isOffline && loadError && (
         <div className="calendar-offline-notice calendar-error-notice" role="alert">
           <span className="calendar-offline-notice__icon" aria-hidden="true">
             <RiErrorWarningLine size={15} />
           </span>
-          {exportError || loadError}
+          {loadError}
         </div>
       )}
 
@@ -844,7 +823,14 @@ export default function CalendarClient({
         />
       )}
 
-      {printReport && <MonthPrintReport report={printReport} subjectName={subjectName} />}
+      {showExport && !isOffline && (
+        <ExportDialog
+          viewedMonth={currentMonth}
+          canIncludeNotes={!adminUserId}
+          loadReport={loadExportReport}
+          onClose={() => setShowExport(false)}
+        />
+      )}
     </main>
   );
 }
