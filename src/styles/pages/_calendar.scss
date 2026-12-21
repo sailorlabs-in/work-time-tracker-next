@@ -499,7 +499,6 @@
 /* ── Marked leave: red day + short reason (click for details) ── */
 .fc-leave-day {
   background: rgba(229, 77, 77, 0.14);
-  box-shadow: inset 3px 0 0 var(--danger);
   position: relative;
 }
 
@@ -591,7 +590,6 @@
     &.is-leave {
       background: rgba(229, 77, 77, 0.14);
       border-color: var(--danger);
-      box-shadow: inset 3px 0 0 var(--danger);
     }
   }
 }
