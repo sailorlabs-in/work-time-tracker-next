@@ -294,9 +294,6 @@ export default function DashboardClient({ initialTimerState, userProfile, userId
                   title={`Punch out now (${PUNCH_SHORTCUT})`}
                 >
                   <RiPauseFill size={20} /> Punch Out (Now)
-                  <kbd className="kbd-hint" aria-hidden="true">
-                    {PUNCH_SHORTCUT}
-                  </kbd>
                 </button>
                 <button type="button" onClick={() => setPunchTimeModal("out")} className="btn-late-punchin btn-full">
                   <RiTimeLine size={20} /> I Already Stopped — Set Time
