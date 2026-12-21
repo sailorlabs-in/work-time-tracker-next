@@ -373,3 +373,56 @@
         padding: 20px;
     }
 }
+
+/* Banner shown while an admin views (and can edit) another user's calendar */
+.admin-viewing-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--warning-bg);
+    border: 1px solid var(--warning);
+    color: var(--text-main);
+    font-size: 0.9rem;
+
+    svg {
+        flex-shrink: 0;
+        color: var(--warning);
+    }
+
+    strong {
+        font-weight: 700;
+    }
+}
+
+/* Headings for button / checkbox groups, styled like .form-group labels */
+.admin-group-label {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    font-weight: 600;
+}
+
+.manage-holidays-form fieldset.form-group {
+    min-width: 0;
+
+    .admin-group-label {
+        font-size: 0.9rem;
+        color: var(--text-main);
+        padding: 0;
+    }
+}
+
+@media print {
+    body:has(.calendar-print-report) {
+        .admin-header,
+        .admin-tabs,
+        .admin-viewing-banner,
+        .admin-calendar-view > button {
+            display: none !important;
+        }
+    }
+}
