@@ -40,11 +40,9 @@ export interface InsightsResponse {
 
 // ── Ranges ───────────────────────────────────────────────────────────────────
 
-export type RangePreset = "4w" | "12w" | "thisMonth" | "lastMonth" | "thisYear" | "custom";
+export type RangePreset = "thisMonth" | "lastMonth" | "thisYear" | "custom";
 
 export const RANGE_PRESETS: { id: RangePreset; label: string }[] = [
-  { id: "4w", label: "4 weeks" },
-  { id: "12w", label: "12 weeks" },
   { id: "thisMonth", label: "This month" },
   { id: "lastMonth", label: "Last month" },
   { id: "thisYear", label: "This year" },
@@ -61,10 +59,6 @@ function lastDayOfMonth(year: number, month1: number): number {
 export function presetRange(preset: Exclude<RangePreset, "custom">, todayKey: string): { from: string; to: string } {
   const [y, m] = todayKey.split("-").map(Number);
   switch (preset) {
-    case "4w":
-      return { from: addDaysToKey(todayKey, -27), to: todayKey };
-    case "12w":
-      return { from: addDaysToKey(todayKey, -83), to: todayKey };
     case "thisMonth":
       return { from: `${todayKey.slice(0, 7)}-01`, to: todayKey };
     case "lastMonth": {
