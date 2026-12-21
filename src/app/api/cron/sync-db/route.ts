@@ -134,12 +134,12 @@ export async function POST(req: Request) {
       const timerStates = await sourcePrisma.timerState.findMany();
       const notifications = await sourcePrisma.notification.findMany();
       const dayNotes = await sourcePrisma.dayNote.findMany();
-      const leaveRequests = await sourcePrisma.leaveRequest.findMany();
+      const leaves = await sourcePrisma.leave.findMany();
       const appSettings = await sourcePrisma.appSettings.findMany();
       const auditLogs = await sourcePrisma.auditLog.findMany();
 
       await targetPrisma.$transaction([
-        // AuthToken / LeaveRequest rows cascade with their user.
+        // AuthToken / Leave rows cascade with their user.
         targetPrisma.auditLog.deleteMany(),
         targetPrisma.appSettings.deleteMany(),
         targetPrisma.timerState.deleteMany(),
@@ -177,7 +177,7 @@ export async function POST(req: Request) {
         }),
         targetPrisma.notification.createMany({ data: notifications }),
         targetPrisma.dayNote.createMany({ data: dayNotes }),
-        targetPrisma.leaveRequest.createMany({ data: leaveRequests }),
+        targetPrisma.leave.createMany({ data: leaves }),
         targetPrisma.appSettings.createMany({ data: appSettings }),
         targetPrisma.auditLog.createMany({
           data: auditLogs.map((a) => ({ ...a, details: a.details as Prisma.InputJsonValue })),
@@ -199,7 +199,7 @@ export async function POST(req: Request) {
           timerStates: timerStates.length,
           notifications: notifications.length,
           dayNotes: dayNotes.length,
-          leaveRequests: leaveRequests.length,
+          leaves: leaves.length,
           appSettings: appSettings.length,
           auditLogs: auditLogs.length,
         },
@@ -244,7 +244,7 @@ export async function POST(req: Request) {
       userHolidays,
       userWeekendPolicies,
       weekendPolicies,
-      leaveRequests,
+      leaves,
       appSettings,
       auditLogs,
     ] = await Promise.all([
@@ -294,7 +294,7 @@ export async function POST(req: Request) {
       sourcePrisma.weekendPolicy.findMany({
         where: { updatedAt: { gte: startGte, lte: endLte } },
       }),
-      sourcePrisma.leaveRequest.findMany({
+      sourcePrisma.leave.findMany({
         where: {
           OR: [
             { createdAt: { gte: startGte, lte: endLte } },
@@ -318,7 +318,7 @@ export async function POST(req: Request) {
     dayNotes.forEach((dn) => userIdsSet.add(dn.userId));
     userHolidays.forEach((uh) => userIdsSet.add(uh.userId));
     userWeekendPolicies.forEach((uwp) => userIdsSet.add(uwp.userId));
-    leaveRequests.forEach((lr) => userIdsSet.add(lr.userId));
+    leaves.forEach((l) => userIdsSet.add(l.userId));
 
     const users = await sourcePrisma.user.findMany({
       where: {
@@ -535,11 +535,11 @@ export async function POST(req: Request) {
       });
     }
 
-    for (const lr of leaveRequests) {
-      const { id, ...rest } = lr;
-      await targetPrisma.leaveRequest.upsert({
+    for (const l of leaves) {
+      const { id, ...rest } = l;
+      await targetPrisma.leave.upsert({
         where: { id },
-        create: lr,
+        create: l,
         update: rest,
       });
     }
@@ -581,7 +581,7 @@ export async function POST(req: Request) {
         timerStates: timerStates.length,
         notifications: notifications.length,
         dayNotes: dayNotes.length,
-        leaveRequests: leaveRequests.length,
+        leaves: leaves.length,
         appSettings: appSettings.length,
         auditLogs: auditLogs.length,
       },

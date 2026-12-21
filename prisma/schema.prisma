@@ -34,7 +34,7 @@ model User {
   userHolidays         UserHoliday[]
   emailVerified        DateTime? // null = not verified (existing users were back-filled as verified)
   authTokens           AuthToken[]
-  leaveRequests        LeaveRequest[]
+  leaves               Leave[]
 }
 
 // Global sign-up / account settings managed by admins (single row, id = "global")
@@ -74,8 +74,8 @@ model AuditLog {
   actorId      String? // null = system / cron
   actorEmail   String?
   targetUserId String?
-  action       String // e.g. "worklog.update", "day.clear", "admin.grant", "leave.approve"
-  entity       String? // e.g. "WorkLog", "User", "LeaveRequest"
+  action       String // e.g. "worklog.update", "day.clear", "admin.grant", "leave.create"
+  entity       String? // e.g. "WorkLog", "User", "Leave"
   entityId     String?
   details      Json     @default("{}")
   ip           String?
@@ -86,27 +86,20 @@ model AuditLog {
   @@index([createdAt])
 }
 
-model LeaveRequest {
-  id           String    @id @default(cuid())
-  userId       String
-  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  startDate    DateTime // calendar day stored as UTC midnight
-  endDate      DateTime // inclusive
-  // "full" | "first_half" | "second_half" (half days only when startDate == endDate)
-  dayPart      String    @default("full")
-  // "casual" | "sick" | "earned" | "unpaid" | "other"
-  leaveType    String    @default("casual")
-  reason       String?
-  // "pending" | "approved" | "rejected" | "cancelled"
-  status       String    @default("pending")
-  reviewedById String?
-  reviewedAt   DateTime?
-  reviewNote   String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+// A day (or range of days) the user marked as leave. Purely informational:
+// it colours the calendar and shows the reason, it never changes expected
+// hours, salary or insights (a day without work is already treated as absent).
+model Leave {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startDate DateTime // calendar day stored as UTC midnight
+  endDate   DateTime // inclusive
+  reason    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([userId, startDate])
-  @@index([status])
 }
 
 // Global weekend policy managed by admin (single row)

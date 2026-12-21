@@ -39,8 +39,6 @@ function dayTypeColor(type: InsightDayType): string {
       return "var(--slate)";
     case "holiday":
       return "var(--danger)";
-    case "leave":
-      return "var(--warning)";
     default:
       return "var(--accent-primary)";
   }
@@ -157,7 +155,7 @@ export function DailyHoursChart({
         <div>
           <h2>Daily hours: worked vs expected</h2>
           <p className="text-muted">
-            Worked hours per day against your expected target. Weekend, holiday and leave days are shaded separately.
+            Worked hours per day against your expected target. Weekend and holiday days are shaded separately.
           </p>
         </div>
         <div className="insights-legend" aria-hidden="true">
@@ -172,9 +170,6 @@ export function DailyHoursChart({
           </span>
           <span>
             <i className="legend-swatch is-holiday" /> Holiday
-          </span>
-          <span>
-            <i className="legend-swatch is-leave" /> Leave
           </span>
         </div>
       </div>
@@ -221,7 +216,7 @@ export function DailyHoursChart({
                   onFocus={() => setActiveIdx(i)}
                   onBlur={() => setActiveIdx((cur) => (cur === i ? null : cur))}
                 >
-                  {/* Background shading for weekend/holiday/leave */}
+                  {/* Background shading for weekend/holiday */}
                   {isOff && (
                     <rect
                       x={PAD.left + i * band}

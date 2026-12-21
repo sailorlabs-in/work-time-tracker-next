@@ -11,6 +11,7 @@ import {
   RiEditLine,
   RiAddLine,
   RiTimeLine,
+  RiSuitcaseLine,
 } from "@remixicon/react";
 import { WeekendPolicyData, DEFAULT_WEEKEND_POLICY, isWeekendOffDay } from "@/lib/weekendPolicy";
 import { formatClockTime, formatDuration, localDateKey } from "@/lib/time";
@@ -18,7 +19,6 @@ import { useDialog } from "@/hooks/useDialog";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { buildDayTimeline, type TimelineItem } from "./dayTimeline";
 import { computeDayBalance, eventDayKey, holidayDurationLabel, keyToLocalDate } from "./dayStats";
-import { isUnpaidLeave } from "./holidayHelpers";
 import { genId, toBulkPayload, validateSessions, type EditableSession } from "./sessionEditing";
 import { useUndoableAction, UNDO_WINDOW_MS } from "./useUndoableAction";
 import { notifyWorklogChanged, readError } from "./worklogSync";
@@ -26,6 +26,7 @@ import DayNoteSection from "./DayNoteSection";
 import DayTimelineView from "./DayTimelineView";
 import SessionListEditor from "./SessionListEditor";
 import type { CalendarEvent } from "./types";
+import type { Leave } from "@/types/leave";
 
 // Kept so existing `import { ConfirmationModal } from ".../DayDetailModal"` keeps working.
 export { ConfirmationModal };
@@ -35,14 +36,14 @@ interface Props {
   events: CalendarEvent[];
   timeFormat: string;
   workDurationMs?: number;
-  holiday?: {
-    name: string;
-    durationMinutes: number | null;
-    isLeave?: boolean;
-    leaveType?: string;
-    dayPart?: string;
-  };
+  holiday?: { name: string; durationMinutes: number | null };
   note?: string;
+  /** Leave marked on this day (shown only, it doesn't change any numbers). */
+  leave?: Leave;
+  /** Show the leave's details (the calendar closes this modal first). */
+  onOpenLeave?: (leave: Leave) => void;
+  /** Mark this day as leave; omitted when that isn't allowed (admin view / offline). */
+  onMarkLeave?: () => void;
   weekendPolicy?: WeekendPolicyData;
   onClose: () => void;
   onRefresh: () => void;
@@ -64,6 +65,9 @@ export default function DayDetailModal({
   workDurationMs = 8 * 3600000,
   holiday,
   note,
+  leave,
+  onOpenLeave,
+  onMarkLeave,
   weekendPolicy = DEFAULT_WEEKEND_POLICY,
   onClose,
   onRefresh,
@@ -297,16 +301,12 @@ export default function DayDetailModal({
           <div className="day-modal-title-block">
             <h2 className="day-modal-date" id={titleId}>
               {displayDate}
-              {holiday && holiday.isLeave && (
-                <span className={`dmt-chip ${isUnpaidLeave(holiday) ? "dmt-leave-unpaid" : "dmt-leave-paid"}`}>
-                  {holiday.name}
-                </span>
-              )}
-              {holiday && !holiday.isLeave && holiday.durationMinutes === null && (
+              {leave && <span className="dmt-chip dmt-leave">Leave</span>}
+              {holiday && holiday.durationMinutes === null && (
                 <span className="dmt-chip dmt-holiday-full">{holiday.name}</span>
               )}
               {isOffDay && !holiday && <span className="dmt-chip dmt-holiday-full">Work-Off</span>}
-              {holiday && !holiday.isLeave && holiday.durationMinutes !== null && (
+              {holiday && holiday.durationMinutes !== null && (
                 <span className="dmt-holiday-partial dmt-chip">
                   {holiday.name} ({holidayDurationLabel(holiday.durationMinutes)})
                 </span>
@@ -345,6 +345,29 @@ export default function DayDetailModal({
               <RiCheckboxCircleLine className="dm-msg-icon" size={18} aria-hidden="true" />
               <span>{successMsg}</span>
             </div>
+          )}
+
+          {leave ? (
+            <button
+              type="button"
+              className="day-modal-leave"
+              onClick={() => onOpenLeave?.(leave)}
+              disabled={!onOpenLeave}
+              aria-label={`Leave: ${leave.reason}. Show details`}
+            >
+              <RiSuitcaseLine size={18} aria-hidden="true" />
+              <span className="day-modal-leave-text">
+                <strong>On leave</strong>
+                <span>{leave.reason}</span>
+              </span>
+              {onOpenLeave && <span className="day-modal-leave-more">Details</span>}
+            </button>
+          ) : (
+            onMarkLeave && (
+              <button type="button" className="day-modal-mark-leave" onClick={onMarkLeave}>
+                <RiSuitcaseLine size={16} aria-hidden="true" /> Mark this day as leave
+              </button>
+            )
           )}
 
           {/* Day Notes Section — hidden in admin view */}

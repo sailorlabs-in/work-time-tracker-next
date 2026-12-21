@@ -1,7 +1,7 @@
 # Work Time Tracker
 
 Track working hours with a punch-in/punch-out timer, review them on a calendar,
-manage leave, and see trends over time. Built with Next.js, Prisma (PostgreSQL)
+mark leave, and see trends over time. Built with Next.js, Prisma (PostgreSQL)
 and NextAuth.
 
 ## Features
@@ -13,12 +13,14 @@ and NextAuth.
   the real end time; work is never deleted automatically.
 - **Calendar**: monthly view with day details, manual entry, session editing
   with undo, salary calculator, CSV export and a printable monthly report.
-- **Leave**: request full or half days off. Admins approve or reject requests,
-  and approved leave counts as time off in all expected-hours calculations.
+- **Leave**: mark a day or range as leave with a short reason. The days turn
+  red on the calendar (click the reason to see it in full). It's only a
+  marker: hours, salary and insights are unchanged, since a day without work
+  already counts as absent.
 - **Insights**: worked vs. expected hours, weekly trends, overtime, and
   start/end times.
 - **Admin panel**: user timelogs, push notifications, admins, holidays and
-  weekend policy, leave approvals, sign-up policy (allowed email domains,
+  weekend policy, sign-up policy (allowed email domains,
   email verification) and an audit log of every change.
 - **Accounts**: email verification and password reset by email (SMTP).
 - **Time zones**: each user's own time zone decides what "today" is, both in

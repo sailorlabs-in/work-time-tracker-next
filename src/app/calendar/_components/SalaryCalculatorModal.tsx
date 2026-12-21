@@ -15,7 +15,7 @@ import { roundOvertimeMinutes } from "@/lib/time";
 import { useDialog } from "@/hooks/useDialog";
 import { useMinuteNow } from "@/hooks/useMinuteNow";
 import { eventDayKey, storedDayKey } from "./dayStats";
-import { classifyPaidMonthOffs, isHalfDayEntry } from "./holidayHelpers";
+import { classifyMonthHolidays, isHalfDayEntry } from "./holidayHelpers";
 import type { CalendarEvent, Holiday } from "./types";
 
 // ─── Device-local storage (obfuscated, NOT encrypted) ─────────
@@ -143,9 +143,9 @@ export default function SalaryCalculatorModal({
 
     const monthHolidays = holidays.filter((h) => storedDayKey(h.date).startsWith(selectedMonth));
 
-    // 1. Classify Paid Holidays & Leaves (unpaid leave does NOT count as paid time off)
-    const { extraOffs: defaultExtraOffs, reducedHours: defaultReducedHours, paidByDay } =
-      classifyPaidMonthOffs(monthHolidays);
+    // 1. Classify Holidays & Extra Offs / Hours
+    const { extraOffs: defaultExtraOffs, reducedHours: defaultReducedHours, byDay: holidaysByDay } =
+      classifyMonthHolidays(monthHolidays);
 
     // 2. Overtime & Leaves Daily Calculation
     let defaultOvertimeHours = 0;
@@ -158,7 +158,7 @@ export default function SalaryCalculatorModal({
       const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const dateObj = new Date(year, month - 1, d);
       const isOffDay = isWeekendOffDay(dateObj, weekendPolicy);
-      const holidayForDay = paidByDay[dateStr];
+      const holidayForDay = holidaysByDay[dateStr];
       
       const isFullHoliday = Boolean(holidayForDay && holidayForDay.durationMinutes === null);
       const isHalfHoliday = Boolean(holidayForDay && isHalfDayEntry(holidayForDay));

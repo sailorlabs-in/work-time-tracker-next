@@ -5,7 +5,7 @@ import { getHolidays } from "@/lib/api-services";
 /**
  * GET /api/holidays?startDate=&endDate=&userId=
  * The user's effective holidays (admin list, or their own list when they
- * opted out of the server policy) plus approved leave days (isLeave: true).
+ * opted out of the server policy).
  */
 export async function GET(req: Request) {
   try {

@@ -10,7 +10,6 @@ import {
   keyToLocalDate,
   summarizeByDay,
 } from "./dayStats";
-import { isUnpaidLeave } from "./holidayHelpers";
 import type { CalendarEvent, Holiday } from "./types";
 
 export interface SessionRow {
@@ -25,7 +24,7 @@ export interface SessionRow {
   active: boolean;
 }
 
-export type DayType = "Workday" | "Weekend" | "Holiday" | "Partial holiday" | "Leave" | "Partial leave" | "Unpaid leave";
+export type DayType = "Workday" | "Weekend" | "Holiday" | "Partial holiday";
 
 export interface DailyRow {
   date: string;
@@ -120,17 +119,8 @@ export function buildMonthReport({
         : { overtimeMs: 0, earlyMs: 0 };
 
     let dayType: DayType = "Workday";
-    if (holiday?.isLeave) {
-      dayType = isUnpaidLeave(holiday)
-        ? "Unpaid leave"
-        : holiday.durationMinutes === null
-          ? "Leave"
-          : "Partial leave";
-    } else if (holiday) {
-      dayType = holiday.durationMinutes === null ? "Holiday" : "Partial holiday";
-    } else if (isOffDay) {
-      dayType = "Weekend";
-    }
+    if (holiday) dayType = holiday.durationMinutes === null ? "Holiday" : "Partial holiday";
+    else if (isOffDay) dayType = "Weekend";
 
     days.push({
       date,

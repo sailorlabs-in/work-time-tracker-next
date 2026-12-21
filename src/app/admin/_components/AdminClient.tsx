@@ -8,7 +8,6 @@ import {
   RiUserAddLine,
   RiCalendarEventLine,
   RiDatabase2Line,
-  RiSuitcaseLine,
   RiUserSettingsLine,
   RiFileList3Line,
 } from "@remixicon/react";
@@ -19,14 +18,10 @@ import ManageHolidaysTab from "./ManageHolidaysTab";
 import DatabaseSyncTab from "./DatabaseSyncTab";
 import SignupSettingsTab from "./SignupSettingsTab";
 import AuditLogTab from "./AuditLogTab";
-import LeaveRequestsTab from "./LeaveRequestsTab";
-import { useFetchJson } from "@/hooks/useFetchJson";
-import type { AdminLeave } from "@/types/leave";
 import type { AdminTab, AdminUser, AdminUsersState } from "./types";
 
 const TABS: { id: AdminTab; label: string; Icon: typeof RiCalendarLine }[] = [
   { id: "timelogs", label: "User Timelogs", Icon: RiCalendarLine },
-  { id: "leave", label: "Leave Requests", Icon: RiSuitcaseLine },
   { id: "notifications", label: "Announcements", Icon: RiNotification3Line },
   { id: "admins", label: "Access Control", Icon: RiUserAddLine },
   { id: "signup", label: "Sign-up", Icon: RiUserSettingsLine },
@@ -74,23 +69,6 @@ function useAdminUsers(): AdminUsersState {
   return useMemo(() => ({ users, loading, error, refresh }), [users, loading, error, refresh]);
 }
 
-const PENDING_POLL_MS = 120_000;
-
-/** Number of pending leave requests, for the tab badge. */
-function usePendingLeaveCount() {
-  const { data, reload } = useFetchJson<{ leaves: AdminLeave[] }>(
-    "/api/admin/leave?status=pending",
-    "Failed to load pending leave requests.",
-  );
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") reload();
-    }, PENDING_POLL_MS);
-    return () => clearInterval(id);
-  }, [reload]);
-  return { count: data?.leaves.length ?? 0, reload };
-}
-
 export default function AdminClient({
   currentUserId,
   timeFormat,
@@ -102,7 +80,6 @@ export default function AdminClient({
 }) {
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
   const usersState = useAdminUsers();
-  const pendingLeave = usePendingLeaveCount();
 
   return (
     <div className="admin-container">
@@ -135,11 +112,6 @@ export default function AdminClient({
             onClick={() => setActiveTab(id)}
           >
             <Icon size={18} aria-hidden="true" /> {label}
-            {id === "leave" && pendingLeave.count > 0 && (
-              <span className="tab-badge" aria-label={`${pendingLeave.count} pending`}>
-                {pendingLeave.count > 99 ? "99+" : pendingLeave.count}
-              </span>
-            )}
           </button>
         ))}
       </div>
@@ -147,7 +119,6 @@ export default function AdminClient({
       {usersState.error && !usersState.loading && (activeTab === "timelogs" ||
           activeTab === "admins" ||
           activeTab === "notifications" ||
-          activeTab === "leave" ||
           activeTab === "audit") && (
         <div className="dm-message dm-message-error" role="alert" style={{ marginBottom: "16px" }}>
           {usersState.error}
@@ -160,7 +131,6 @@ export default function AdminClient({
         {activeTab === "admins" && <AdminsTab currentUserId={currentUserId} usersState={usersState} />}
         {activeTab === "holidays" && <ManageHolidaysTab />}
         {activeTab === "sync" && <DatabaseSyncTab />}
-        {activeTab === "leave" && <LeaveRequestsTab usersState={usersState} onChanged={pendingLeave.reload} />}
         {activeTab === "signup" && <SignupSettingsTab usersState={usersState} />}
         {activeTab === "audit" && <AuditLogTab usersState={usersState} timeFormat={timeFormat} />}
       </div>

@@ -11,6 +11,8 @@ import SalaryCalculatorModal from "./SalaryCalculatorModal";
 import CalendarSkeleton from "./CalendarSkeleton";
 import ExportMenu from "./ExportMenu";
 import MonthPrintReport from "./MonthPrintReport";
+import LeaveFormModal from "@/components/leave/LeaveFormModal";
+import LeaveDetailModal from "@/components/leave/LeaveDetailModal";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useDialog } from "@/hooks/useDialog";
 import { useMinuteNow } from "@/hooks/useMinuteNow";
@@ -24,8 +26,9 @@ import {
   summarizeByDay,
 } from "./dayStats";
 import { buildMonthReport, dailyTotalsCsv, downloadTextFile, sessionsCsv, type MonthReport } from "./monthReport";
-import { isUnpaidLeave, preserveHoliday } from "./holidayHelpers";
+import { preserveHoliday } from "./holidayHelpers";
 import type { CalendarEvent, DayNote, Holiday } from "./types";
+import { shortReason, type Leave } from "@/types/leave";
 
 export type { CalendarEvent, DayNote, Holiday, WorkLog } from "./types";
 
@@ -41,6 +44,7 @@ interface CalendarCache {
   events: CalendarEvent[];
   holidays: Holiday[];
   notes?: DayNote[];
+  leaves?: Leave[];
   cachedAt: number;
 }
 
@@ -48,6 +52,7 @@ interface CalendarClientProps {
   initialEvents?: CalendarEvent[];
   initialHolidays?: Holiday[];
   initialNotes?: DayNote[];
+  initialLeaves?: Leave[];
   /** Inclusive "YYYY-MM-DD" range the initial data was loaded for. */
   initialRange?: { start: string; end: string };
   /** When set, the calendar shows (and edits) this user's data. */
@@ -64,9 +69,9 @@ const msFmt = (ms: number) => formatDuration(ms, { style: "long", empty: "" });
 const msFmtCompact = (ms: number) => formatDuration(ms, { style: "compact", empty: "" });
 
 // The cache only ever holds the signed-in user's own calendar.
-function saveCalendarCache(events: CalendarEvent[], holidays: Holiday[], notes?: DayNote[]): void {
+function saveCalendarCache(events: CalendarEvent[], holidays: Holiday[], notes?: DayNote[], leaves?: Leave[]): void {
   try {
-    const cache: CalendarCache = { events, holidays, notes, cachedAt: Date.now() };
+    const cache: CalendarCache = { events, holidays, notes, leaves, cachedAt: Date.now() };
     localStorage.setItem(CALENDAR_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // localStorage full — fail silently
@@ -146,6 +151,7 @@ export default function CalendarClient({
   initialEvents = [],
   initialHolidays = [],
   initialNotes = [],
+  initialLeaves = [],
   initialRange,
   adminUserId,
   subjectName,
@@ -161,6 +167,7 @@ export default function CalendarClient({
   const [serverEvents, setEvents] = useState<CalendarEvent[]>(initialEvents);
   const [serverHolidays, setHolidays] = useState<Holiday[]>(initialHolidays);
   const [serverNotes, setNotes] = useState<DayNote[]>(initialNotes);
+  const [serverLeaves, setLeaves] = useState<Leave[]>(initialLeaves);
   const [hasServerUpdate, setHasServerUpdate] = useState(false);
   const [weekendPolicy, setWeekendPolicy] = useState<WeekendPolicyData>(
     initialWeekendPolicy || DEFAULT_WEEKEND_POLICY,
@@ -170,6 +177,9 @@ export default function CalendarClient({
   const [dayModalDate, setDayModalDate] = useState<string | null>(null);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showSalaryModal, setShowSalaryModal] = useState(false);
+  const [viewLeave, setViewLeave] = useState<Leave | null>(null);
+  /** Leave form: `leave` = editing it, otherwise marking new leave (optionally from `date`). */
+  const [leaveForm, setLeaveForm] = useState<{ leave?: Leave; date?: string } | null>(null);
   const nowMs = useMinuteNow();
   const [currentMonth, setCurrentMonth] = useState<string>("");
   const [printReport, setPrintReport] = useState<MonthReport | null>(null);
@@ -186,6 +196,7 @@ export default function CalendarClient({
   const baseEvents = fallbackCache ? fallbackCache.events : serverEvents;
   const holidays = fallbackCache ? fallbackCache.holidays : serverHolidays;
   const notes = fallbackCache?.notes ?? serverNotes;
+  const leaves = fallbackCache?.leaves ?? serverLeaves;
 
   // Derive running sessions growing every minute without mutating state in an effect.
   const events = useMemo(() => {
@@ -205,10 +216,10 @@ export default function CalendarClient({
   const rangeRef = useRef<VisibleRange | null>(null);
   const firstRangeHandledRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
-  const dataRef = useRef({ events: baseEvents, holidays, notes });
+  const dataRef = useRef({ events: baseEvents, holidays, notes, leaves });
   useEffect(() => {
-    dataRef.current = { events: baseEvents, holidays, notes };
-  }, [baseEvents, holidays, notes]);
+    dataRef.current = { events: baseEvents, holidays, notes, leaves };
+  }, [baseEvents, holidays, notes, leaves]);
 
   const logsUrl = useCallback(
     (startDate: string, endDate: string) => {
@@ -232,13 +243,37 @@ export default function CalendarClient({
       try {
         const policyParams = new URLSearchParams({ startDate, endDate });
         if (adminUserId) policyParams.set("userId", adminUserId);
+        // FullCalendar's range strings start with the local day key; the end is exclusive.
+        const leaveParams = new URLSearchParams({
+          from: startDate.slice(0, 10),
+          to: addDaysToKey(endDate.slice(0, 10), -1),
+        });
+        if (adminUserId) leaveParams.set("userId", adminUserId);
 
-        const [res, policyRes] = await Promise.all([
+        const [res, policyRes, leaveRes] = await Promise.all([
           fetch(logsUrl(startDate, endDate), { signal }),
           fetch(`/api/user/effective-policy?${policyParams.toString()}`, { signal }),
+          fetch(`/api/leave?${leaveParams.toString()}`, { signal }).catch((err) => {
+            if ((err as Error)?.name === "AbortError") throw err;
+            return null; // leave is decoration: never fail the whole load for it
+          }),
         ]);
 
-        let { events: nextEvents, holidays: nextHolidays, notes: nextNotes } = dataRef.current;
+        let { events: nextEvents, holidays: nextHolidays, notes: nextNotes, leaves: nextLeaves } = dataRef.current;
+
+        if (leaveRes?.ok) {
+          try {
+            const leaveData = await leaveRes.json();
+            if (signal.aborted) return;
+            if (Array.isArray(leaveData?.leaves)) {
+              nextLeaves = leaveData.leaves;
+              setLeaves(nextLeaves);
+            }
+          } catch (err) {
+            if (signal.aborted) return;
+            console.error("Failed to read leave:", err);
+          }
+        }
 
         if (policyRes.ok) {
           try {
@@ -283,7 +318,7 @@ export default function CalendarClient({
           setLoadError(message);
         }
 
-        if (useCache) saveCalendarCache(nextEvents, nextHolidays, nextNotes);
+        if (useCache) saveCalendarCache(nextEvents, nextHolidays, nextNotes, nextLeaves);
       } catch (err) {
         if ((err as Error)?.name === "AbortError" || signal.aborted) return;
         console.error("Failed to fetch logs:", err);
@@ -343,6 +378,26 @@ export default function CalendarClient({
     fetchLogs(info.startStr, info.endStr);
   };
 
+  // ── Leave (purely visual: red day + reason) ───────────────────
+  const canEditLeave = !adminUserId && !isOffline;
+
+  const applyLeaveChange = (next: Leave[]) => {
+    setLeaves(next);
+    if (useCache) {
+      const { events: e, holidays: h, notes: n } = dataRef.current;
+      saveCalendarCache(e, h, n, next);
+    }
+  };
+  const handleLeaveSaved = (saved: Leave) => {
+    applyLeaveChange([saved, ...dataRef.current.leaves.filter((l) => l.id !== saved.id)]);
+    setLeaveForm(null);
+    setViewLeave(null);
+  };
+  const handleLeaveDeleted = (id: string) => {
+    applyLeaveChange(dataRef.current.leaves.filter((l) => l.id !== id));
+    setViewLeave(null);
+  };
+
   const openDay = (dateStr: string) => {
     if (isOffline) return;
     setDayModalDate(dateStr);
@@ -366,6 +421,15 @@ export default function CalendarClient({
     });
     return map;
   }, [holidays]);
+
+  /** Each day covered by a leave → that leave. */
+  const leavesMap = useMemo(() => {
+    const map: Record<string, Leave> = {};
+    for (const l of leaves) {
+      for (let k = l.startDate; k <= l.endDate; k = addDaysToKey(k, 1)) map[k] = l;
+    }
+    return map;
+  }, [leaves]);
 
   const notesMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -471,13 +535,9 @@ export default function CalendarClient({
 
   // ── Day cell rendering ───────────────────────────────────────
   const dayCellClassNames = (arg: DayCellContentArg) => {
-    const hol = holidaysMap[localDateKey(arg.date)];
-    if (hol?.isLeave) {
-      const classes = ["fc-leave-day"];
-      if (isUnpaidLeave(hol)) classes.push("fc-leave-unpaid");
-      if (hol.durationMinutes === null) classes.push("fc-leave-full");
-      return classes;
-    }
+    const key = localDateKey(arg.date);
+    if (leavesMap[key]) return ["fc-leave-day"];
+    const hol = holidaysMap[key];
     if (hol && hol.durationMinutes === null) return ["fc-unavailable-day"];
     if (isWeekendOffDay(arg.date, weekendPolicy)) return ["fc-unavailable-day"];
     return [];
@@ -502,19 +562,15 @@ export default function CalendarClient({
         : { overtimeMs: 0, earlyMs: 0 };
 
     const note = notesMap[dateStr];
+    const leave = leavesMap[dateStr];
     const fullDate = arg.date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
-    const leaveClass = hol?.isLeave
-      ? `has-holiday has-leave ${isUnpaidLeave(hol) ? "has-leave-unpaid" : "has-leave-paid"}`
-      : hol
-        ? "has-holiday"
-        : "";
 
     return (
       <div
-        className={`fc-day-cell-inner ${leaveClass}`}
+        className={`fc-day-cell-inner ${hol ? "has-holiday" : ""} ${leave ? "has-leave" : ""}`}
         role="button"
         tabIndex={isOffline ? -1 : 0}
-        aria-label={`Open ${fullDate}${hol ? `, ${hol.name}` : ""}${summary && summary.workMs > 60000 ? `, ${msFmt(summary.workMs)} worked` : ""}`}
+        aria-label={`Open ${fullDate}${leave ? `, leave: ${leave.reason}` : ""}${hol ? `, ${hol.name}` : ""}${summary && summary.workMs > 60000 ? `, ${msFmt(summary.workMs)} worked` : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           openDay(dateStr);
@@ -533,6 +589,21 @@ export default function CalendarClient({
           </span>
           {arg.date.getDate()}
         </span>
+        {leave && (
+          <button
+            type="button"
+            className="doc-leave-chip"
+            title={leave.reason}
+            aria-label={`Leave: ${leave.reason}. Show details`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setViewLeave(leave);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {shortReason(leave.reason)}
+          </button>
+        )}
         {overtimeMs > 0 && (
           <span className="dcs-overtime">
             <span className="hide-mobile">O.T. ({msFmt(overtimeMs)})</span>
@@ -572,22 +643,13 @@ export default function CalendarClient({
         )}
         {hol && (
           <div className="doc-holiday-wrapper">
-            {hol.isLeave ? (
-              <div
-                className={`doc-holiday doc-leave ${isUnpaidLeave(hol) ? "doc-leave-unpaid" : "doc-leave-paid"}`}
-                title={hol.name}
-              >
-                {hol.name}
-              </div>
-            ) : (
-              <div
-                className={`doc-holiday ${hol.durationMinutes === null ? "doc-holiday-full" : "doc-holiday-partial"}`}
-                title={hol.name}
-              >
-                {hol.durationMinutes !== null && <span>({holidayDurationLabel(hol.durationMinutes)}) </span>}
-                {hol.name}
-              </div>
-            )}
+            <div
+              className={`doc-holiday ${hol.durationMinutes === null ? "doc-holiday-full" : "doc-holiday-partial"}`}
+              title={hol.name}
+            >
+              {hol.durationMinutes !== null && <span>({holidayDurationLabel(hol.durationMinutes)}) </span>}
+              {hol.name}
+            </div>
           </div>
         )}
       </div>
@@ -631,6 +693,11 @@ export default function CalendarClient({
               style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
               🧮 Salary Calculator
+            </button>
+          )}
+          {canEditLeave && (
+            <button type="button" className="btn-add-record btn-mark-leave" onClick={() => setLeaveForm({})}>
+              Mark Leave
             </button>
           )}
           {/* Manual entry is for your own calendar, online only */}
@@ -697,10 +764,7 @@ export default function CalendarClient({
             <i className="legend-dot-cal is-partial" aria-hidden="true" /> Partial holiday
           </span>
           <span className="legend-item">
-            <i className="legend-dot-cal is-leave-paid" aria-hidden="true" /> Approved leave
-          </span>
-          <span className="legend-item">
-            <i className="legend-dot-cal is-leave-unpaid" aria-hidden="true" /> Unpaid leave
+            <i className="legend-dot-cal is-leave" aria-hidden="true" /> Leave
           </span>
         </div>
       </div>
@@ -715,9 +779,45 @@ export default function CalendarClient({
           holiday={holidaysMap[dayModalDate]}
           workDurationMs={workDurationMs}
           note={notesMap[dayModalDate]}
+          leave={leavesMap[dayModalDate]}
+          onOpenLeave={(leave) => {
+            setDayModalDate(null);
+            setViewLeave(leave);
+          }}
+          onMarkLeave={
+            canEditLeave
+              ? () => {
+                  const date = dayModalDate;
+                  setDayModalDate(null);
+                  setLeaveForm({ date });
+                }
+              : undefined
+          }
           weekendPolicy={weekendPolicy}
           adminUserId={adminUserId}
           onRefresh={refresh}
+        />
+      )}
+
+      {viewLeave && (
+        <LeaveDetailModal
+          leave={viewLeave}
+          readOnly={!canEditLeave}
+          onClose={() => setViewLeave(null)}
+          onEdit={() => {
+            setLeaveForm({ leave: viewLeave });
+            setViewLeave(null);
+          }}
+          onDeleted={() => handleLeaveDeleted(viewLeave.id)}
+        />
+      )}
+
+      {leaveForm && canEditLeave && (
+        <LeaveFormModal
+          leave={leaveForm.leave}
+          defaultDate={leaveForm.date}
+          onClose={() => setLeaveForm(null)}
+          onSaved={handleLeaveSaved}
         />
       )}
 

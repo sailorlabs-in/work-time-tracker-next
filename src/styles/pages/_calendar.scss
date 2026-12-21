@@ -493,37 +493,62 @@
     .doc-holiday-partial {
       color: var(--accent-primary);
     }
-
-    .doc-leave {
-      font-style: normal;
-      font-weight: 600;
-      font-size: 0.68rem;
-      padding: 1px 6px;
-      border-radius: 4px;
-      display: inline-block;
-      max-width: 100%;
-    }
-
-    .doc-leave-paid {
-      background: var(--success-bg);
-      color: var(--success);
-      border: 1px solid rgba(46, 174, 91, 0.28);
-    }
-
-    .doc-leave-unpaid {
-      background: var(--warning-bg);
-      color: var(--warning);
-      border: 1px solid rgba(212, 148, 58, 0.32);
-    }
   }
 }
 
+/* ── Marked leave: red day + short reason (click for details) ── */
 .fc-leave-day {
-  background: var(--success-bg);
+  background: rgba(229, 77, 77, 0.14);
+  box-shadow: inset 3px 0 0 var(--danger);
   position: relative;
+}
 
-  &.fc-leave-unpaid {
-    background: var(--warning-bg);
+.doc-leave-chip {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border: none;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--danger) 88%, #000);
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background var(--transition), box-shadow var(--transition);
+
+  &:hover {
+    background: color-mix(in srgb, var(--danger) 75%, #000);
+    box-shadow: 0 2px 8px rgba(229, 77, 77, 0.3);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--danger);
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 640px) {
+  .doc-leave-chip {
+    padding: 1px 4px;
+    font-size: 0.6rem;
+    text-align: center;
+  }
+}
+
+.btn-add-record.btn-mark-leave {
+  border-color: var(--danger);
+  color: var(--danger);
+
+  &:hover {
+    background: var(--danger-bg);
+    border-color: var(--danger);
   }
 }
 
@@ -563,13 +588,10 @@
       background: var(--accent-subtle);
       border-color: var(--accent-subtle-border);
     }
-    &.is-leave-paid {
-      background: var(--success-bg);
-      border-color: rgba(46, 174, 91, 0.35);
-    }
-    &.is-leave-unpaid {
-      background: var(--warning-bg);
-      border-color: rgba(212, 148, 58, 0.4);
+    &.is-leave {
+      background: rgba(229, 77, 77, 0.14);
+      border-color: var(--danger);
+      box-shadow: inset 3px 0 0 var(--danger);
     }
   }
 }
@@ -913,16 +935,92 @@
   color: var(--accent-primary);
 }
 
-.dmt-chip.dmt-leave-paid {
-  background: var(--success-bg);
-  color: var(--success);
-  border: 1px solid rgba(46, 174, 91, 0.25);
+.dmt-chip.dmt-leave {
+  background: color-mix(in srgb, var(--danger) 88%, #000);
+  color: #fff;
 }
 
-.dmt-chip.dmt-leave-unpaid {
-  background: var(--warning-bg);
-  color: var(--warning);
-  border: 1px solid rgba(212, 148, 58, 0.3);
+/* Leave strip in the day modal (opens the leave details) */
+.day-modal-leave {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--danger-border);
+  border-left: 3px solid var(--danger);
+  background: var(--danger-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition);
+
+  > svg {
+    color: var(--danger);
+    flex-shrink: 0;
+  }
+
+  &:hover:not(:disabled) {
+    background: rgba(229, 77, 77, 0.14);
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.day-modal-leave-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+
+  strong {
+    font-size: 0.8rem;
+    color: var(--danger);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  span {
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.day-modal-leave-more {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+.day-modal-mark-leave {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(229, 77, 77, 0.5);
+  background: transparent;
+  color: var(--danger);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+
+  &:hover {
+    background: var(--danger-bg);
+    border-color: var(--danger);
+  }
 }
 
 .day-modal-empty {

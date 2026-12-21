@@ -1,25 +1,21 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getEffectiveWeekendPolicy, getUserTimeZone } from "@/lib/api-services";
-import { dbDateToKey } from "@/lib/leave";
-import { leaveAuditDetails, serializeLeave } from "@/lib/leaveApi";
-import { notifyAdminsAboutLeave } from "@/lib/leaveNotify";
-import { audit, sessionActor } from "@/lib/audit";
-import { dateKeyInTz } from "@/lib/time";
-import { parseJson, z } from "@/lib/validation";
+import { LeaveInputSchema, leaveAuditDetails, overlapResponse, serializeLeave } from "@/lib/leaveApi";
+import { audit, diffFields, sessionActor } from "@/lib/audit";
+import { dateKeyToDbDate } from "@/lib/time";
+import { parseJson } from "@/lib/validation";
 
-const LeavePatchSchema = z.object({ action: z.literal("cancel", { error: "Unsupported action" }) });
+type Params = { params: Promise<{ id: string }> };
 
-/**
- * PATCH /api/leave/[id] { action: "cancel" }
- * The owner can cancel a pending request, or an approved one that hasn't
- * started yet (in their timezone).
- */
-export async function PATCH(
-  req: Request,
-  { params }: { params: Promise<{ id: string }> },
-) {
+/** The caller's own leave, or null (someone else's leave is reported as not found). */
+async function findOwnLeave(id: string, userId: string) {
+  const leave = await prisma.leave.findUnique({ where: { id } });
+  return leave && leave.userId === userId ? leave : null;
+}
+
+/** PATCH /api/leave/[id] { startDate, endDate?, reason } — edit your own leave. */
+export async function PATCH(req: Request, { params }: Params) {
   try {
     const session = await auth();
     if (!session?.user?.id) {
@@ -27,59 +23,74 @@ export async function PATCH(
     }
     const userId = session.user.id;
 
-    const parsed = await parseJson(req, LeavePatchSchema);
+    const parsed = await parseJson(req, LeaveInputSchema);
     if (!parsed.ok) return parsed.response;
 
     const { id } = await params;
-    const leave = await prisma.leaveRequest.findUnique({ where: { id } });
-    if (!leave || leave.userId !== userId) {
+    const before = await findOwnLeave(id, userId);
+    if (!before) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    const tz = await getUserTimeZone(userId);
-    const today = dateKeyInTz(Date.now(), tz);
-    const startsInFuture = dbDateToKey(leave.startDate) > today;
-    const cancellable = leave.status === "pending" || (leave.status === "approved" && startsInFuture);
-    if (!cancellable) {
-      return NextResponse.json(
-        {
-          error:
-            leave.status === "approved"
-              ? "Approved leave that has already started can't be cancelled. Ask an admin."
-              : `A ${leave.status} request can't be cancelled`,
-        },
-        { status: 409 },
-      );
-    }
+    const { startDate, endDate, reason } = parsed.data;
+    const start = dateKeyToDbDate(startDate);
+    const end = dateKeyToDbDate(endDate);
 
-    // Guard against a concurrent review: only flip from the status we saw.
-    const { count } = await prisma.leaveRequest.updateMany({
-      where: { id, status: leave.status },
-      data: { status: "cancelled" },
+    const conflict = await overlapResponse(userId, start, end, id);
+    if (conflict) return conflict;
+
+    const updated = await prisma.leave.update({
+      where: { id },
+      data: { startDate: start, endDate: end, reason },
     });
-    if (count === 0) {
-      return NextResponse.json({ error: "This request was just changed. Reload and try again." }, { status: 409 });
-    }
-    const updated = await prisma.leaveRequest.findUniqueOrThrow({ where: { id } });
 
     await audit({
       actor: sessionActor(session),
-      action: "leave.cancel",
+      action: "leave.update",
       targetUserId: userId,
-      entity: "LeaveRequest",
+      entity: "Leave",
       entityId: id,
-      details: { ...leaveAuditDetails(updated), previousStatus: leave.status },
+      details: diffFields(leaveAuditDetails(before), leaveAuditDetails(updated)),
       req,
     });
 
-    if (leave.status === "approved") {
-      const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true } });
-      if (user) await notifyAdminsAboutLeave(updated, user, "cancelled", req);
-    }
-
-    return NextResponse.json(serializeLeave(updated, await getEffectiveWeekendPolicy(userId)));
+    return NextResponse.json(serializeLeave(updated));
   } catch (error) {
     console.error("PATCH leave error:", error);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+  }
+}
+
+/** DELETE /api/leave/[id] — remove your own leave. */
+export async function DELETE(req: Request, { params }: Params) {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const userId = session.user.id;
+
+    const { id } = await params;
+    const leave = await findOwnLeave(id, userId);
+    if (!leave) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    await prisma.leave.delete({ where: { id } });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "leave.delete",
+      targetUserId: userId,
+      entity: "Leave",
+      entityId: id,
+      details: leaveAuditDetails(leave),
+      req,
+    });
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("DELETE leave error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

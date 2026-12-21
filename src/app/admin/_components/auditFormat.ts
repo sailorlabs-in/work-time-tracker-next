@@ -51,10 +51,9 @@ export const AUDIT_ACTION_GROUPS: { label: string; options: { value: string; lab
     label: "Leave",
     options: [
       { value: "leave.", label: "All leave actions" },
-      { value: "leave.request", label: "Requested" },
-      { value: "leave.cancel", label: "Cancelled" },
-      { value: "leave.approve", label: "Approved" },
-      { value: "leave.reject", label: "Rejected / revoked" },
+      { value: "leave.create", label: "Marked" },
+      { value: "leave.update", label: "Edited" },
+      { value: "leave.delete", label: "Removed" },
     ],
   },
   {
@@ -119,6 +118,10 @@ const ACTION_LABEL: Record<string, string> = {
   "user.email.verify": "Email verified",
   "user.email.verify_admin": "Email marked verified by admin",
   "settings.signup.update": "Sign-up settings changed",
+  "leave.create": "Leave marked",
+  "leave.update": "Leave edited",
+  "leave.delete": "Leave removed",
+  // From the old approval workflow (kept so older log entries still read well)
   "leave.request": "Leave requested",
   "leave.cancel": "Leave cancelled",
   "leave.approve": "Leave approved",

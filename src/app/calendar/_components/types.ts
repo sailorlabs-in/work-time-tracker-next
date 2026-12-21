@@ -34,11 +34,6 @@ export interface Holiday {
   /** UTC midnight of the holiday's calendar day (ISO string). */
   date: string;
   durationMinutes: number | null;
-  /** True when the entry represents an approved leave day. */
-  isLeave?: boolean;
-  leaveId?: string;
-  leaveType?: string;
-  dayPart?: string;
 }
 
 export interface DayNote {

@@ -31,7 +31,9 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
-export default function NotificationBell({ isAdmin = false }: { isAdmin?: boolean }) {
+// The navbar still passes `isAdmin`; nothing in the panel depends on it any more.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export default function NotificationBell(_props: { isAdmin?: boolean }) {
   const panelId = useId();
   const titleId = useId();
   const now = useMinuteNow();
@@ -238,11 +240,6 @@ export default function NotificationBell({ isAdmin = false }: { isAdmin?: boolea
             <Link href="/leave" className="notif-footer-link" onClick={() => close(false)}>
               My leave
             </Link>
-            {isAdmin && (
-              <Link href="/admin?tab=leave" className="notif-footer-link" onClick={() => close(false)}>
-                Review leave requests
-              </Link>
-            )}
           </div>
         </div>
       )}

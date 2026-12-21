@@ -1,6 +1,5 @@
 export type AdminTab =
   | "timelogs"
-  | "leave"
   | "notifications"
   | "admins"
   | "signup"
@@ -10,7 +9,6 @@ export type AdminTab =
 
 export const ADMIN_TABS: readonly AdminTab[] = [
   "timelogs",
-  "leave",
   "notifications",
   "admins",
   "signup",

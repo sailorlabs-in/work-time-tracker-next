@@ -4,7 +4,7 @@ import { MS_PER_HOUR, MS_PER_MINUTE, dateKeyInTz, getOtMinutes, minutesOfDayInTz
 import { eachDayKey, isWeekendOffKey } from "@/lib/leave";
 import type { WeekendPolicyData } from "@/lib/weekendPolicy";
 
-export type InsightDayType = "work" | "weekend" | "holiday" | "leave";
+export type InsightDayType = "work" | "weekend" | "holiday";
 
 export interface InsightSession {
   punchIn: Date;
@@ -12,12 +12,11 @@ export interface InsightSession {
   status?: string;
 }
 
-/** Holiday-like entry (admin/user holiday or expanded approved leave). */
+/** Holiday entry (admin or user holiday). */
 export interface InsightOffEntry {
   date: string; // ISO, UTC midnight of the day
   name: string;
   durationMinutes: number | null; // null = full day
-  isLeave?: boolean;
 }
 
 export interface InsightDay {
@@ -31,7 +30,7 @@ export interface InsightDay {
   expectedMs: number;
   overtimeMinutes: number;
   isActive: boolean;
-  holidayName: string | null; // holiday / leave name, also for partial days
+  holidayName: string | null; // holiday name, also for partial days
 }
 
 export interface InsightTotals {
@@ -128,10 +127,9 @@ export function computeInsights(input: InsightsInput): { days: InsightDay[]; tot
       if (dateKeyInTz(last.punchOut, tz) > key) lastOut += 1440;
     }
 
-    // Expected time: weekend-off → 0; full holiday/leave → 0; partial → reduced.
+    // Expected time: weekend-off → 0; full holiday → 0; partial → reduced.
     const offs = offByDay.get(key) ?? [];
-    const fullHoliday = offs.find((e) => e.durationMinutes === null && !e.isLeave);
-    const fullLeave = offs.find((e) => e.durationMinutes === null && e.isLeave);
+    const fullHoliday = offs.find((e) => e.durationMinutes === null);
     let dayType: InsightDayType = "work";
     let expectedMs = dailyWorkMs;
     let holidayName: string | null = null;
@@ -142,15 +140,10 @@ export function computeInsights(input: InsightsInput): { days: InsightDay[]; tot
       dayType = "holiday";
       expectedMs = 0;
       holidayName = fullHoliday.name;
-    } else if (fullLeave) {
-      dayType = "leave";
-      expectedMs = 0;
-      holidayName = fullLeave.name;
     } else if (offs.length > 0) {
       const offMinutes = offs.reduce((sum, e) => sum + (e.durationMinutes ?? 0), 0);
       expectedMs = Math.max(0, dailyWorkMs - offMinutes * MS_PER_MINUTE);
       holidayName = offs.map((e) => e.name).join(", ");
-      if (offs.some((e) => e.isLeave)) dayType = "leave";
     }
 
     days.push({

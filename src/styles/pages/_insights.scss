@@ -257,10 +257,6 @@
     background: var(--danger);
     opacity: 0.75;
   }
-  &.is-leave {
-    background: var(--warning);
-    opacity: 0.8;
-  }
   &.is-ot {
     background: var(--success);
   }
@@ -353,10 +349,6 @@
   &.chart-day-bg-holiday {
     fill: var(--danger);
     opacity: 0.1;
-  }
-  &.chart-day-bg-leave {
-    fill: var(--warning);
-    opacity: 0.12;
   }
 }
 

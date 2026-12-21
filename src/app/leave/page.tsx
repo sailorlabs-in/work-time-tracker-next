@@ -5,7 +5,7 @@ import LeaveClient from "./_components/LeaveClient";
 
 export const metadata = {
   title: `Leave | ${getAppName()}`,
-  description: "Request time off and track the status of your leave requests.",
+  description: "Mark the days you are on leave so they show up on your calendar.",
 };
 
 export default async function LeavePage() {

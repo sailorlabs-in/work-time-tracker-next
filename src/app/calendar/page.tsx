@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getWorkLogs, getUserProfile, getHolidays, getDayNotes, getEffectiveWeekendPolicy } from "@/lib/api-services";
+import { getLeavesInRange } from "@/lib/leaveApi";
 import { addDaysToKey, dateKeyInTz, safeTimeZone } from "@/lib/time";
 import CalendarClient from "./_components/CalendarClient";
 
@@ -34,6 +35,7 @@ export default async function CalendarPage() {
   let userProfile: Awaited<ReturnType<typeof getUserProfile>> = null;
   let holidays: Awaited<ReturnType<typeof getHolidays>> = [];
   let notes: Awaited<ReturnType<typeof getDayNotes>> = [];
+  let leaves: Awaited<ReturnType<typeof getLeavesInRange>> = [];
   let weekendPolicy = undefined;
   let range: { start: string; end: string } | undefined;
 
@@ -44,11 +46,12 @@ export default async function CalendarPage() {
     const startDate = `${range.start}T00:00:00.000Z`;
     const endDate = `${range.end}T23:59:59.999Z`;
 
-    [events, holidays, notes, weekendPolicy] = await Promise.all([
+    [events, holidays, notes, weekendPolicy, leaves] = await Promise.all([
       getWorkLogs(userId, startDate, endDate),
       getHolidays(userId, startDate, endDate),
       getDayNotes(userId, startDate, endDate),
       getEffectiveWeekendPolicy(userId),
+      getLeavesInRange(userId, range.start, range.end),
     ]);
   } catch {
     // Server unreachable — CalendarClient will fall back to cached data
@@ -64,6 +67,7 @@ export default async function CalendarPage() {
       initialEvents={events}
       initialHolidays={holidays}
       initialNotes={notes}
+      initialLeaves={leaves}
       initialRange={range}
       timeFormat={userProfile?.timeFormat || "12h"}
       workDurationMs={workDurationMs}

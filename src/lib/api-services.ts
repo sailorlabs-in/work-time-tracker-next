@@ -1,8 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { TimerState, TimerStatus, TimerLog, CustomNotification } from "@/types/timer";
-import { DATE_KEY_RE, MS_PER_HOUR, dateKeyInTz, dateKeyToDbDate, dayRangeInTz, safeTimeZone } from "@/lib/time";
-import { type LeaveHolidayEntry, expandLeavesToHolidays } from "@/lib/leave";
+import { DATE_KEY_RE, MS_PER_HOUR, dateKeyInTz, dayRangeInTz, safeTimeZone } from "@/lib/time";
 import { z } from "@/lib/validation";
 
 /** Default look-back when a history endpoint is called without a range. */
@@ -355,10 +354,7 @@ export async function getEffectiveWeekendPolicy(userId: string) {
   return { sundayOff: true, saturdayRule: "alternate_135", customSaturdays: [] };
 }
 
-/**
- * Holiday-shaped entry. Admin/user holidays keep their own extra columns
- * (adminId / userId); approved leave days carry `isLeave: true` + leaveId.
- */
+/** Holiday entry (admin list or the user's own list). */
 export interface HolidayEntry {
   id: string;
   name: string;
@@ -369,72 +365,11 @@ export interface HolidayEntry {
   createdAt: string;
   adminId?: string | null;
   userId?: string;
-  isLeave?: boolean;
-  leaveId?: string;
-  leaveType?: string;
-  dayPart?: string;
-}
-
-function holidayRangeKeys(start?: Date, end?: Date): { startKey?: string; endKey?: string } {
-  return {
-    startKey: start ? start.toISOString().slice(0, 10) : undefined,
-    endKey: end ? end.toISOString().slice(0, 10) : undefined,
-  };
-}
-
-/**
- * The user's APPROVED leave in [start, end] as one holiday-like entry per
- * day. Weekend-off days (effective policy) and days that already are a full
- * holiday in `baseHolidays` are skipped so nothing is counted twice.
- */
-export async function getApprovedLeaveEntries(
-  userId: string,
-  start: Date | undefined,
-  end: Date | undefined,
-  baseHolidays: Pick<HolidayEntry, "date" | "durationMinutes">[],
-): Promise<LeaveHolidayEntry[]> {
-  const { startKey, endKey } = holidayRangeKeys(start, end);
-  const [user, leaves] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: userId },
-      select: { workHours: true, workMinutes: true },
-    }),
-    prisma.leaveRequest.findMany({
-      where: {
-        userId,
-        status: "approved",
-        ...(startKey && endKey
-          ? { startDate: { lte: dateKeyToDbDate(endKey) }, endDate: { gte: dateKeyToDbDate(startKey) } }
-          : {}),
-      },
-      orderBy: { startDate: "asc" },
-      select: { id: true, startDate: true, endDate: true, dayPart: true, leaveType: true },
-    }),
-  ]);
-  if (!user || leaves.length === 0) return [];
-
-  const policy = await getEffectiveWeekendPolicy(userId);
-  const fullHolidayKeys = new Set(
-    baseHolidays.filter((h) => h.durationMinutes === null).map((h) => h.date.slice(0, 10)),
-  );
-  return expandLeavesToHolidays(leaves, {
-    policy,
-    dailyWorkMinutes: user.workHours * 60 + user.workMinutes,
-    rangeStartKey: startKey,
-    rangeEndKey: endKey,
-    fullHolidayKeys,
-  });
-}
-
-/** Sorts by date, newest first (the order the holiday endpoints use). */
-function byDateDesc(a: HolidayEntry, b: HolidayEntry): number {
-  return a.date < b.date ? 1 : a.date > b.date ? -1 : 0;
 }
 
 /**
  * Effective holidays for a user (admin list, or their own list when they
- * opted out of the server policy) plus their approved leave days, which
- * count as time off wherever expected hours are computed.
+ * opted out of the server policy).
  */
 export async function getHolidays(
   userId?: string,
@@ -443,20 +378,12 @@ export async function getHolidays(
 ): Promise<HolidayEntry[]> {
   try {
     const dateFilter: { date?: { gte: Date; lte: Date } } = {};
-    let start: Date | undefined;
-    let end: Date | undefined;
-
     if (startDate && endDate) {
       const s = new Date(startDate);
       const e = new Date(endDate);
-      if (!isNaN(s.getTime()) && !isNaN(e.getTime())) {
-        start = s;
-        end = e;
-        dateFilter.date = { gte: s, lte: e };
-      }
+      if (!isNaN(s.getTime()) && !isNaN(e.getTime())) dateFilter.date = { gte: s, lte: e };
     }
 
-    let base: HolidayEntry[];
     const user = userId
       ? await prisma.user.findUnique({ where: { id: userId }, select: { useServerPolicy: true } })
       : null;
@@ -466,26 +393,22 @@ export async function getHolidays(
         where: { userId, ...dateFilter },
         orderBy: { date: "desc" },
       });
-      base = userHolidays.map((h) => ({
-        ...h,
-        date: h.date.toISOString(),
-        createdAt: h.createdAt.toISOString(),
-      }));
-    } else {
-      const holidays = await prisma.holiday.findMany({
-        where: dateFilter,
-        orderBy: { date: "desc" },
-      });
-      base = holidays.map((h) => ({
+      return userHolidays.map((h) => ({
         ...h,
         date: h.date.toISOString(),
         createdAt: h.createdAt.toISOString(),
       }));
     }
 
-    if (!userId || !user) return base;
-    const leaves = await getApprovedLeaveEntries(userId, start, end, base);
-    return leaves.length ? [...base, ...leaves].sort(byDateDesc) : base;
+    const holidays = await prisma.holiday.findMany({
+      where: dateFilter,
+      orderBy: { date: "desc" },
+    });
+    return holidays.map((h) => ({
+      ...h,
+      date: h.date.toISOString(),
+      createdAt: h.createdAt.toISOString(),
+    }));
   } catch (error) {
     console.error("Get holidays error:", error);
     return [];

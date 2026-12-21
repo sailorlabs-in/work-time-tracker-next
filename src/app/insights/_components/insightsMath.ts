@@ -3,7 +3,7 @@
 
 import { addDaysToKey } from "@/lib/time";
 
-export type InsightDayType = "work" | "weekend" | "holiday" | "leave";
+export type InsightDayType = "work" | "weekend" | "holiday";
 
 export interface InsightDay {
   date: string; // YYYY-MM-DD
@@ -294,5 +294,4 @@ export const DAY_TYPE_LABEL: Record<InsightDayType, string> = {
   work: "Working day",
   weekend: "Weekend off",
   holiday: "Holiday",
-  leave: "Leave",
 };
