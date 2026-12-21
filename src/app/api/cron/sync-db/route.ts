@@ -3,13 +3,23 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { prisma } from "@/lib/db";
 import { auth } from "@/lib/auth";
+import { isCronAuthorized } from "@/lib/cronAuth";
+import { z } from "@/lib/validation";
 
-interface SyncRequestBody {
-  direction?: "prod-to-dev" | "dev-to-prod";
-  fullSync?: boolean;
-  startDate?: string;
-  endDate?: string;
-}
+const zOptionalDate = z
+  .string()
+  .transform((v) => v.trim() || undefined)
+  .refine((v) => v === undefined || !isNaN(new Date(v).getTime()), "Invalid date")
+  .nullable()
+  .optional()
+  .transform((v) => v ?? undefined);
+
+const SyncRequestSchema = z.object({
+  direction: z.enum(["prod-to-dev", "dev-to-prod"]).optional(),
+  fullSync: z.boolean().optional(),
+  startDate: zOptionalDate,
+  endDate: zOptionalDate,
+});
 
 function getPrismaForUrl(connectionString: string): PrismaClient {
   const adapter = new PrismaPg({ connectionString });
@@ -28,13 +38,7 @@ function getPrismaForUrl(connectionString: string): PrismaClient {
  */
 export async function POST(req: Request) {
   // 1. Authorization check (Cron Secret OR Admin User Session)
-  let isAuthorized = false;
-  const authHeader = req.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET;
-
-  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
-    isAuthorized = true;
-  }
+  let isAuthorized = isCronAuthorized(req, { route: "cron/sync-db" });
 
   if (!isAuthorized) {
     try {
@@ -57,13 +61,25 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  // 2. Parse request body options (if any)
-  let body: SyncRequestBody = {};
-  try {
-    body = (await req.json()) as SyncRequestBody;
-  } catch {
-    // Body is optional (e.g. cron triggers without body)
+  // 2. Parse request body options (optional: cron triggers may send none)
+  const rawText = await req.text().catch(() => "");
+  let rawBody: unknown = {};
+  if (rawText.trim()) {
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
   }
+  const parsedBody = SyncRequestSchema.safeParse(rawBody ?? {});
+  if (!parsedBody.success) {
+    const first = parsedBody.error.issues[0];
+    return NextResponse.json(
+      { error: `${first?.path?.join(".") || "body"}: ${first?.message ?? "Invalid request"}` },
+      { status: 400 },
+    );
+  }
+  const body = parsedBody.data;
 
   const direction: "prod-to-dev" | "dev-to-prod" =
     body.direction === "dev-to-prod" ? "dev-to-prod" : "prod-to-dev";
@@ -118,8 +134,14 @@ export async function POST(req: Request) {
       const timerStates = await sourcePrisma.timerState.findMany();
       const notifications = await sourcePrisma.notification.findMany();
       const dayNotes = await sourcePrisma.dayNote.findMany();
+      const leaves = await sourcePrisma.leave.findMany();
+      const appSettings = await sourcePrisma.appSettings.findMany();
+      const auditLogs = await sourcePrisma.auditLog.findMany();
 
       await targetPrisma.$transaction([
+        // AuthToken / Leave rows cascade with their user.
+        targetPrisma.auditLog.deleteMany(),
+        targetPrisma.appSettings.deleteMany(),
         targetPrisma.timerState.deleteMany(),
         targetPrisma.workLog.deleteMany(),
         targetPrisma.notification.deleteMany(),
@@ -155,6 +177,11 @@ export async function POST(req: Request) {
         }),
         targetPrisma.notification.createMany({ data: notifications }),
         targetPrisma.dayNote.createMany({ data: dayNotes }),
+        targetPrisma.leave.createMany({ data: leaves }),
+        targetPrisma.appSettings.createMany({ data: appSettings }),
+        targetPrisma.auditLog.createMany({
+          data: auditLogs.map((a) => ({ ...a, details: a.details as Prisma.InputJsonValue })),
+        }),
       ]);
 
       return NextResponse.json({
@@ -172,6 +199,9 @@ export async function POST(req: Request) {
           timerStates: timerStates.length,
           notifications: notifications.length,
           dayNotes: dayNotes.length,
+          leaves: leaves.length,
+          appSettings: appSettings.length,
+          auditLogs: auditLogs.length,
         },
       });
     }
@@ -214,6 +244,9 @@ export async function POST(req: Request) {
       userHolidays,
       userWeekendPolicies,
       weekendPolicies,
+      leaves,
+      appSettings,
+      auditLogs,
     ] = await Promise.all([
       sourcePrisma.workLog.findMany({
         where: {
@@ -261,6 +294,20 @@ export async function POST(req: Request) {
       sourcePrisma.weekendPolicy.findMany({
         where: { updatedAt: { gte: startGte, lte: endLte } },
       }),
+      sourcePrisma.leave.findMany({
+        where: {
+          OR: [
+            { createdAt: { gte: startGte, lte: endLte } },
+            { updatedAt: { gte: startGte, lte: endLte } },
+          ],
+        },
+      }),
+      sourcePrisma.appSettings.findMany({
+        where: { updatedAt: { gte: startGte, lte: endLte } },
+      }),
+      sourcePrisma.auditLog.findMany({
+        where: { createdAt: { gte: startGte, lte: endLte } },
+      }),
     ]);
 
     // Collect all referenced user IDs to make sure target DB has required parent User records
@@ -271,6 +318,7 @@ export async function POST(req: Request) {
     dayNotes.forEach((dn) => userIdsSet.add(dn.userId));
     userHolidays.forEach((uh) => userIdsSet.add(uh.userId));
     userWeekendPolicies.forEach((uwp) => userIdsSet.add(uwp.userId));
+    leaves.forEach((l) => userIdsSet.add(l.userId));
 
     const users = await sourcePrisma.user.findMany({
       where: {
@@ -309,6 +357,7 @@ export async function POST(req: Request) {
             sessionVersion: u.sessionVersion,
             timezone: u.timezone,
             useServerPolicy: u.useServerPolicy,
+            emailVerified: u.emailVerified,
           },
         });
       } else {
@@ -486,6 +535,31 @@ export async function POST(req: Request) {
       });
     }
 
+    for (const l of leaves) {
+      const { id, ...rest } = l;
+      await targetPrisma.leave.upsert({
+        where: { id },
+        create: l,
+        update: rest,
+      });
+    }
+
+    for (const s of appSettings) {
+      const { id, ...rest } = s;
+      await targetPrisma.appSettings.upsert({
+        where: { id },
+        create: s,
+        update: rest,
+      });
+    }
+
+    if (auditLogs.length > 0) {
+      await targetPrisma.auditLog.createMany({
+        data: auditLogs.map((a) => ({ ...a, details: a.details as Prisma.InputJsonValue })),
+        skipDuplicates: true,
+      });
+    }
+
     const is24hDefault = !startDate && !endDate;
 
     return NextResponse.json({
@@ -507,15 +581,15 @@ export async function POST(req: Request) {
         timerStates: timerStates.length,
         notifications: notifications.length,
         dayNotes: dayNotes.length,
+        leaves: leaves.length,
+        appSettings: appSettings.length,
+        auditLogs: auditLogs.length,
       },
     });
   } catch (error: unknown) {
     console.error("[cron/sync-db] Database sync failed:", error);
     return NextResponse.json(
-      {
-        error: "Synchronization failed",
-        details: error instanceof Error ? error.message : String(error),
-      },
+      { error: "Synchronization failed. Check the server logs for details." },
       { status: 500 }
     );
   } finally {

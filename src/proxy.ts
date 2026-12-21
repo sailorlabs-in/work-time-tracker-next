@@ -4,17 +4,34 @@ import { NextResponse } from "next/server";
 
 const { auth } = NextAuth(authConfig);
 
+// Public routes — never require authentication
+const publicRoutes = [
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/api/auth", // includes register, signup-policy, verify-email, forgot/reset-password
+  "/api/health",
+  "/api/server-time",
+  "/api/cron", // protected by CRON_SECRET inside the handlers
+];
+
 export default auth((req) => {
   const { pathname } = req.nextUrl;
   const isAuthenticated = !!req.auth;
 
-  // Public routes — never require authentication
-  const publicRoutes = ["/login", "/register", "/api/auth", "/api/health", "/api/cron"];
   const isPublicRoute = publicRoutes.some((route) =>
     pathname.startsWith(route),
   );
 
   if (!isAuthenticated && !isPublicRoute && pathname !== "/") {
+    // API callers get a JSON 401 instead of an HTML redirect, so fetch()
+    // sees a failure (and the offline queue keeps the request) rather than a
+    // 200 login page.
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     return NextResponse.redirect(new URL("/login", req.url));
   }
 

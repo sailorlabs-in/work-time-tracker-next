@@ -1,141 +1,173 @@
-import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function formatShortTime(ms: number): string {
-  const totalMinutes = Math.floor(Math.abs(ms) / 60000);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${h}h ${m}m`;
-}
-
-/**
- * Returns a Date object representing 23:59:00 IST for the current IST day.
- * IST = UTC+5:30
- */
-function getEODInIST(): Date {
-  const nowUTC = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const nowIST = new Date(nowUTC.getTime() + istOffsetMs);
-
-  // Build 23:59:00 on the current IST calendar day (in UTC representation)
-  const eodIST = new Date(
-    Date.UTC(
-      nowIST.getUTCFullYear(),
-      nowIST.getUTCMonth(),
-      nowIST.getUTCDate(),
-      23,
-      59,
-      0,
-      0,
-    ),
-  );
-  // Convert back to UTC by subtracting IST offset
-  return new Date(eodIST.getTime() - istOffsetMs);
-}
-
-// ── Route ─────────────────────────────────────────────────────────────────────
-
 /**
  * POST /api/cron/auto-stop
- * Called at 11:59 PM IST daily by an external cron scheduler.
- * Auto-stops all running timers, closes open WorkLog records,
- * and marks users for the next-morning "forgotten timer" reminder.
+ *
+ * SCHEDULE: call this HOURLY (e.g. "5 * * * *"). It is idempotent and
+ * timezone-aware: each run stops only the timers that are due in their
+ * owner's timezone. It still works when called once a day at 23:59 IST
+ * (the legacy schedule) for users in IST.
+ *
+ * A running timer is stopped when, in the user's timezone (User.timezone),
+ *  - it started on a calendar day earlier than the user's current day, or
+ *  - the user's local time is already >= 23:59.
+ * The open WorkLog row is closed at 23:59:00 of the day it started on, the
+ * TimerState is deleted and User.autoStoppedAt is set for the next-morning
+ * "forgotten timer" reminder.
+ *
+ * Open WorkLog rows from earlier days that have no running timer (orphans,
+ * e.g. from a lost punch-out) are closed the same way, without a reminder.
  *
  * Secured by: Authorization: Bearer <CRON_SECRET>
  */
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/db";
+import { isCronAuthorized } from "@/lib/cronAuth";
+import { hoursBetween } from "@/lib/api-services";
+import { audit } from "@/lib/audit";
+import {
+  dateKeyInTz,
+  dateKeyToDbDate,
+  formatShortTime,
+  minutesOfDayInTz,
+  safeTimeZone,
+  zonedTimeToUtc,
+} from "@/lib/time";
+
+const LAST_MINUTE_OF_DAY = 23 * 60 + 59;
+
+/** 23:59:00 (user tz) of the day `punchIn` falls on, clamped to [punchIn, now]. */
+function closingTimeFor(punchIn: Date, tz: string, now: Date): Date {
+  const eod = zonedTimeToUtc(dateKeyInTz(punchIn, tz), tz, 23, 59, 0, 0);
+  const capped = eod > now ? now : eod;
+  return capped > punchIn ? capped : punchIn;
+}
+
 export async function POST(req: Request) {
   // 1. Auth check
-  const authHeader = req.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+  if (!isCronAuthorized(req, { route: "cron/auto-stop" })) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const punchOutTime = getEODInIST(); // 23:59:00 IST expressed as UTC Date
   const now = new Date();
+  const nowMs = now.getTime();
 
   try {
-    // 2. Find all active timer states
+    const results = {
+      checked: 0,
+      stopped: 0,
+      orphansClosed: 0,
+      errors: 0,
+      userIds: [] as string[],
+    };
+
+    // 2. Running timers
     const activeTimers = await prisma.timerState.findMany({
       where: { isActive: true },
-      include: {
-        user: { select: { id: true, email: true } },
-      },
+      include: { user: { select: { timezone: true } } },
     });
 
-    if (activeTimers.length === 0) {
-      return NextResponse.json({
-        success: true,
-        stopped: 0,
-        message: "No active timers found.",
-      });
-    }
-
-    const results = { stopped: 0, errors: 0, userIds: [] as string[] };
-
     for (const timer of activeTimers) {
+      results.checked++;
       try {
         const userId = timer.userId;
+        const tz = safeTimeZone(timer.user.timezone);
+        const todayKey = dateKeyInTz(nowMs, tz);
+        const startMs = timer.startTime ? Number(timer.startTime) : null;
+        const startKey = startMs !== null ? dateKeyInTz(startMs, tz) : todayKey;
 
-        // 3a. Calculate total work time for this session
+        const isDue = startKey < todayKey || minutesOfDayInTz(nowMs, tz) >= LAST_MINUTE_OF_DAY;
+        if (!isDue) continue;
+
+        // 23:59:00 of the timer's start day (user tz), never in the future.
+        let punchOutTime = zonedTimeToUtc(startKey, tz, 23, 59, 0, 0);
+        if (punchOutTime.getTime() > nowMs) punchOutTime = now;
+
+        // For logging only
         let totalWorkMs = Number(timer.accumulatedWorkMs);
         if (timer.status === "working" && timer.lastStatusChange) {
-          const sessionDuration =
-            punchOutTime.getTime() - Number(timer.lastStatusChange);
-          if (sessionDuration > 0) {
-            totalWorkMs += sessionDuration;
-          }
+          totalWorkMs += Math.max(0, punchOutTime.getTime() - Number(timer.lastStatusChange));
         }
 
-        const totalHours = parseFloat(
-          (totalWorkMs / (1000 * 60 * 60)).toFixed(2),
-        );
-
-        // 3b. Close open WorkLog record (if any)
-        const activeLog = await prisma.workLog.findFirst({
-          where: { userId, status: "active", punchOut: null },
-          orderBy: { punchIn: "desc" },
-        });
-
-        if (activeLog) {
-          const punchInTime = new Date(activeLog.punchIn);
-          const durationMs = punchOutTime.getTime() - punchInTime.getTime();
-          const logHours = parseFloat(
-            (durationMs / (1000 * 60 * 60)).toFixed(2),
-          );
-
-          await prisma.workLog.update({
-            where: { id: activeLog.id },
-            data: {
-              punchOut: punchOutTime,
-              totalHours: logHours,
-              status: "completed",
-            },
+        await prisma.$transaction(async (tx) => {
+          // 3a. Close open WorkLog rows (normally at most one)
+          const openLogs = await tx.workLog.findMany({
+            where: { userId, punchOut: null },
+            orderBy: { punchIn: "asc" },
           });
-        }
+          for (const log of openLogs) {
+            const out =
+              dateKeyInTz(log.punchIn, tz) === startKey && punchOutTime > log.punchIn
+                ? punchOutTime
+                : closingTimeFor(log.punchIn, tz, now);
+            await tx.workLog.update({
+              where: { id: log.id },
+              data: {
+                punchOut: out,
+                totalHours: hoursBetween(log.punchIn, out),
+                status: "completed",
+              },
+            });
+          }
 
-        // 3c. Delete timer state (stops the timer)
-        await prisma.timerState.delete({ where: { id: timer.id } });
+          // 3b. Delete timer state (stops the timer). deleteMany keeps the
+          // run idempotent if a concurrent run already removed it.
+          await tx.timerState.deleteMany({ where: { id: timer.id } });
 
-        // 3d. Mark user with autoStoppedAt for the 9 AM reminder
-        await prisma.user.update({
-          where: { id: userId },
-          data: { autoStoppedAt: now },
+          // 3c. Mark user with autoStoppedAt for the morning reminder
+          await tx.user.update({
+            where: { id: userId },
+            data: { autoStoppedAt: now },
+            select: { id: true },
+          });
         });
 
         results.stopped++;
         results.userIds.push(userId);
 
+        await audit({
+          actor: null, // system / cron
+          action: "timer.auto_stop",
+          targetUserId: userId,
+          entity: "TimerState",
+          details: { startDay: startKey, punchOut: punchOutTime.toISOString(), timezone: tz },
+        });
+
         console.log(
-          `[cron/auto-stop] Stopped timer for user ${userId}. Total work: ${formatShortTime(totalWorkMs)}.`,
+          `[cron/auto-stop] Stopped timer for user ${userId} (${tz}, started ${startKey}). Total work: ${formatShortTime(totalWorkMs)}.`,
         );
       } catch (err) {
-        console.error(
-          `[cron/auto-stop] Error stopping timer ${timer.id}:`,
-          err,
-        );
+        console.error(`[cron/auto-stop] Error stopping timer ${timer.id}:`, err);
+        results.errors++;
+      }
+    }
+
+    // 4. Orphan open rows from earlier days without a running timer
+    const openRows = await prisma.workLog.findMany({
+      where: {
+        punchOut: null,
+        user: {
+          OR: [{ timerState: { is: null } }, { timerState: { is: { isActive: false } } }],
+        },
+      },
+      include: { user: { select: { timezone: true } } },
+    });
+
+    for (const log of openRows) {
+      try {
+        const tz = safeTimeZone(log.user.timezone);
+        if (dateKeyInTz(log.punchIn, tz) >= dateKeyInTz(nowMs, tz)) continue;
+        const out = closingTimeFor(log.punchIn, tz, now);
+        await prisma.workLog.updateMany({
+          where: { id: log.id, punchOut: null },
+          data: {
+            punchOut: out,
+            totalHours: hoursBetween(log.punchIn, out),
+            status: "completed",
+            date: dateKeyToDbDate(dateKeyInTz(log.punchIn, tz)),
+          },
+        });
+        results.orphansClosed++;
+      } catch (err) {
+        console.error(`[cron/auto-stop] Error closing orphan log ${log.id}:`, err);
         results.errors++;
       }
     }

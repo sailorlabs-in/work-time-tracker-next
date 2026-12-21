@@ -1,11 +1,30 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import {
+  getUserTimeZone,
+  rebuildTimerStateFromWorkLogs,
+  resolveEffectiveUserId,
+  workLogDayWhere,
+} from "@/lib/api-services";
+import { dateKeyInTz } from "@/lib/time";
+import { parseJson, z, zDateKey } from "@/lib/validation";
+import { audit, sessionActor, sessionSummary } from "@/lib/audit";
+import type { Prisma } from "@prisma/client";
+
+const DeleteSessionSchema = z.object({
+  action: z.literal("clear-day", { error: "Invalid action. Use 'clear-day'." }),
+  date: zDateKey,
+  // Ignored: "today" is decided server-side in the user's timezone.
+  isToday: z.boolean().optional(),
+  targetUserId: z.string().min(1).optional(),
+});
 
 /**
- * POST /api/worklog/delete-session
+ * POST /api/worklog/delete-session  { action: "clear-day", date, targetUserId? }
  *
- * Handler for clearing day records from the calendar.
+ * Clears a day's records from the calendar. For today the running session is
+ * kept and the live timer state is rebuilt from what remains.
  * Supports optional `targetUserId` for admin acting on behalf of another user.
  */
 export async function POST(req: Request) {
@@ -15,81 +34,54 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await req.json();
-    const { action, targetUserId } = body as {
-      action?: string;
-      targetUserId?: string;
+    const parsed = await parseJson(req, DeleteSessionSchema);
+    if (!parsed.ok) return parsed.response;
+    const { date, targetUserId } = parsed.data;
+
+    const effectiveUserId = await resolveEffectiveUserId(session.user.id, targetUserId);
+    if (!effectiveUserId) {
+      return NextResponse.json(
+        { error: "Forbidden: admin access required" },
+        { status: 403 },
+      );
+    }
+
+    const tz = await getUserTimeZone(effectiveUserId);
+    const isToday = date === dateKeyInTz(Date.now(), tz);
+
+    const where: Prisma.WorkLogWhereInput = {
+      ...workLogDayWhere(effectiveUserId, date, tz),
+      ...(isToday ? { status: { not: "active" } } : {}),
     };
+    const before = await prisma.workLog.findMany({
+      where,
+      select: { id: true, punchIn: true, punchOut: true },
+      orderBy: { punchIn: "asc" },
+    });
+    const { count } = await prisma.workLog.deleteMany({ where });
 
-    // Resolve the effective user ID
-    let effectiveUserId = session.user.id;
-    if (targetUserId && targetUserId !== session.user.id) {
-      // Verify that the caller is an admin before allowing cross-user operations
-      const callerUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { isAdmin: true },
+    if (isToday) {
+      await rebuildTimerStateFromWorkLogs(effectiveUserId, tz);
+    } else {
+      const timerState = await prisma.timerState.findUnique({
+        where: { userId: effectiveUserId },
+        select: { startTime: true },
       });
-      if (!callerUser?.isAdmin) {
-        return NextResponse.json(
-          { error: "Forbidden: admin access required" },
-          { status: 403 },
-        );
+      if (timerState?.startTime && dateKeyInTz(Number(timerState.startTime), tz) === date) {
+        await prisma.timerState.deleteMany({ where: { userId: effectiveUserId } });
       }
-      effectiveUserId = targetUserId;
     }
 
-    // ── CLEAR DAY ────────────────────────────────────────────────────────────
-    if (action === "clear-day") {
-      const { date, isToday } = body as {
-        action: "clear-day";
-        date: string;
-        isToday: boolean;
-      };
+    await audit({
+      actor: sessionActor(session),
+      action: "day.clear",
+      targetUserId: effectiveUserId,
+      entity: "WorkLog",
+      details: { date, deletedCount: count, before: before.map(sessionSummary) },
+      req,
+    });
 
-      if (!date) {
-        return NextResponse.json({ error: "Missing date" }, { status: 400 });
-      }
-
-      // Use UTC-based date range to match how Prisma stores dates
-      const dayStart = new Date(`${date}T00:00:00.000Z`);
-      const dayEnd = new Date(`${date}T23:59:59.999Z`);
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const whereClause: any = {
-        userId: effectiveUserId,
-        date: { gte: dayStart, lte: dayEnd },
-      };
-
-      if (isToday) {
-        whereClause.status = { not: "active" };
-      }
-
-      const { count } = await prisma.workLog.deleteMany({
-        where: whereClause,
-      });
-
-      if (!isToday) {
-        const timerState = await prisma.timerState.findUnique({
-          where: { userId: effectiveUserId },
-        });
-        if (timerState && timerState.startTime) {
-          const startTimeMs = Number(timerState.startTime);
-          const startDayStr = new Date(startTimeMs).toISOString().split("T")[0];
-          if (startDayStr === date) {
-            await prisma.timerState.delete({
-              where: { userId: effectiveUserId },
-            });
-          }
-        }
-      }
-
-      return NextResponse.json({ success: true, deletedCount: count });
-    }
-
-    return NextResponse.json(
-      { error: "Invalid action. Use 'clear-day'." },
-      { status: 400 },
-    );
+    return NextResponse.json({ success: true, deletedCount: count });
   } catch (error) {
     console.error("[delete-session] error:", error);
     return NextResponse.json(

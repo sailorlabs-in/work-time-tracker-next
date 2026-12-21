@@ -193,6 +193,11 @@
   transform: translateX(20px);
 }
 
+.toggle-checkbox:focus-visible+.toggle-slider {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
 /* ── Password Field ── */
 .settings-container .password-field-wrapper {
   position: relative;

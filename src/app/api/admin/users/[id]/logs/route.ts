@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getWorkLogs } from "@/lib/api-services";
+import { getWorkLogs, noteDateRange } from "@/lib/api-services";
 
 export async function GET(
   request: Request,
@@ -20,26 +20,23 @@ export async function GET(
     const startDate = searchParams.get("startDate") || undefined;
     const endDate = searchParams.get("endDate") || undefined;
 
-    const eventsPromise = getWorkLogs(id, startDate, endDate);
-
-    let notesPromise: Promise<unknown[]> = Promise.resolve([]);
-    if (startDate && endDate) {
-      const start = new Date(startDate.split("T")[0]);
-      const end = new Date(endDate.split("T")[0]);
-      notesPromise = prisma.dayNote.findMany({
-        where: {
-          userId: id,
-          date: { gte: start, lte: end },
-        },
-      });
-    } else {
-      notesPromise = prisma.dayNote.findMany({
-        where: { userId: id },
-        orderBy: { date: "desc" },
-      });
+    for (const v of [startDate, endDate]) {
+      if (v && isNaN(new Date(v).getTime())) {
+        return NextResponse.json({ error: "Invalid startDate/endDate" }, { status: 400 });
+      }
     }
 
-    const [events, notes] = await Promise.all([eventsPromise, notesPromise]);
+    // Without a range only recent history is returned (DEFAULT_HISTORY_DAYS).
+    const { start, end } = noteDateRange(startDate, endDate);
+    const notesPromise = prisma.dayNote.findMany({
+      where: { userId: id, date: { gte: start, lte: end } },
+      orderBy: { date: "desc" },
+    });
+
+    const [events, notes] = await Promise.all([
+      getWorkLogs(id, startDate, endDate),
+      notesPromise,
+    ]);
 
     return NextResponse.json({ events, notes });
   } catch (error) {

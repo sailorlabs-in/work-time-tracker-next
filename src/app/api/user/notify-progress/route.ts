@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { vibeServerClient } from "@/lib/vibe-server-client";
+import { formatShortTime } from "@/lib/time";
+import { parseJson, z } from "@/lib/validation";
 
-export function formatShortTime(ms: number): string {
-  const totalMinutes = Math.floor(Math.abs(ms) / 60000);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${h}h ${m}m`;
-}
+const DAY_MS = 24 * 3_600_000;
+const ProgressSchema = z.object({
+  completedMs: z.number().finite().min(0).max(DAY_MS),
+  remainingMs: z.number().finite().min(-DAY_MS).max(DAY_MS),
+});
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -18,7 +19,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { completedMs, remainingMs } = await request.json();
+    const parsed = await parseJson(request, ProgressSchema);
+    if (!parsed.ok) return parsed.response;
+    const { completedMs, remainingMs } = parsed.data;
 
     const targetUser = await prisma.user.findUnique({
       where: { id: session.user.id },

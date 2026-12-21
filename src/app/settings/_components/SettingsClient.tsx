@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
+import { ConfirmationModal } from "@/components/ConfirmationModal";
 import {
   RiUserSettingsLine,
   RiErrorWarningLine,
@@ -17,8 +18,52 @@ import {
   RiEdit2Line,
 } from "@remixicon/react";
 
+type Message = { type: "" | "success" | "error"; text: string };
+
+const MIN_PASSWORD_LENGTH = 8;
+
+/** Pull a readable error message out of a failed JSON response. */
+async function readError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data && typeof data.error === "string" && data.error) return data.error;
+  } catch {
+    // not JSON
+  }
+  return fallback;
+}
+
+function showToast(message: string) {
+  window.dispatchEvent(new CustomEvent("show-toast", { detail: { message } }));
+}
+
+function InlineMessage({ message }: { message: Message }) {
+  if (!message.text) return null;
+  return (
+    <div
+      className={`dm-message dm-message-${message.type}`}
+      role={message.type === "error" ? "alert" : "status"}
+      style={{ marginBottom: "16px" }}
+    >
+      {message.type === "error" ? (
+        <RiErrorWarningLine className="dm-msg-icon" size={18} aria-hidden="true" />
+      ) : (
+        <RiCheckboxCircleLine className="dm-msg-icon" size={18} aria-hidden="true" />
+      )}
+      {message.text}
+    </div>
+  );
+}
+
+async function fetchUserHolidays() {
+  const res = await fetch("/api/user/holidays");
+  if (!res.ok) throw new Error(await readError(res, "Failed to load your holidays."));
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
+}
+
 export default function SettingsClient() {
-  const { data: session } = useSession();
+  const { data: session, update: updateSession } = useSession();
 
   const [name, setName] = useState("");
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -67,9 +112,16 @@ export default function SettingsClient() {
   const [newHolDurationH, setNewHolDurationH] = useState(0);
   const [newHolDurationM, setNewHolDurationM] = useState(0);
   const [editingHolId, setEditingHolId] = useState<string | null>(null);
-  const [isLoadingHolidays, setIsLoadingHolidays] = useState(false);
+  const [holidaysLoaded, setHolidaysLoaded] = useState(false);
+  const isLoadingHolidays = !useServerPolicy && Boolean(session?.user) && !holidaysLoaded;
+  const [isSavingHoliday, setIsSavingHoliday] = useState(false);
+  const [policyMessage, setPolicyMessage] = useState<Message>({ type: "", text: "" });
+  const [holidayMessage, setHolidayMessage] = useState<Message>({ type: "", text: "" });
+  const [holidayToDelete, setHolidayToDelete] = useState<UserHolidayItem | null>(null);
+  const [isDeletingHoliday, setIsDeletingHoliday] = useState(false);
 
   useEffect(() => {
+    const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     async function fetchProfile() {
       if (!session?.user) return;
       try {
@@ -85,46 +137,178 @@ export default function SettingsClient() {
           setWorkHours(data.workHours ?? 8);
           setWorkMinutes(data.workMinutes ?? 0);
           setBreakMinutes(data.breakMinutes ?? 60);
-          setTimezone(data.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone);
+          setTimezone(data.timezone || detectedTz || "");
           setUseServerPolicy(data.useServerPolicy ?? true);
+        } else if (detectedTz) {
+          setTimezone(detectedTz);
         }
       } catch (error) {
         console.error("Failed to load profile:", error);
+        if (detectedTz) setTimezone(detectedTz);
       } finally {
         setIsLoadingProfile(false);
       }
     }
     fetchProfile();
-
-    // Auto-detect timezone from browser
-    const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (detectedTz) setTimezone(detectedTz);
   }, [session]);
 
   // Fetch custom weekend policy and holidays when useServerPolicy is toggled off
   useEffect(() => {
     if (!useServerPolicy && session?.user) {
+      let cancelled = false;
       // Fetch user's custom weekend policy
       fetch("/api/user/weekend-policy")
-        .then((r) => r.json())
+        .then(async (r) => {
+          if (!r.ok) throw new Error(await readError(r, "Failed to load your weekend policy."));
+          return r.json();
+        })
         .then((data) => {
-          if (data) {
+          if (!cancelled && data) {
             setCustomSundayOff(data.sundayOff ?? true);
             setCustomSaturdayRule(data.saturdayRule || "alternate_135");
             setCustomSaturdays(data.customSaturdays || []);
           }
         })
-        .catch(() => {});
+        .catch((err: Error) => {
+          if (!cancelled) {
+            setPolicyMessage({ type: "error", text: err.message || "Failed to load your weekend policy." });
+          }
+        });
 
-      // Fetch user's custom holidays
-      setIsLoadingHolidays(true);
-      fetch("/api/user/holidays")
-        .then((r) => r.json())
-        .then((data) => setUserHolidays(Array.isArray(data) ? data : []))
-        .catch(() => {})
-        .finally(() => setIsLoadingHolidays(false));
+      // Fetch user's custom holidays (loading state is derived from holidaysLoaded)
+      fetchUserHolidays()
+        .then((list) => {
+          if (!cancelled) setUserHolidays(list);
+        })
+        .catch((err: Error) => {
+          if (!cancelled) setHolidayMessage({ type: "error", text: err.message });
+        })
+        .finally(() => {
+          if (!cancelled) setHolidaysLoaded(true);
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
   }, [useServerPolicy, session]);
+
+  const resetHolidayForm = () => {
+    setEditingHolId(null);
+    setNewHolName("");
+    setNewHolDate("");
+    setNewHolType("full");
+    setNewHolDurationH(0);
+    setNewHolDurationM(0);
+  };
+
+  const handleUseServerPolicyChange = async (checked: boolean) => {
+    const previous = useServerPolicy;
+    setUseServerPolicy(checked);
+    setPolicyMessage({ type: "", text: "" });
+    try {
+      const res = await fetch("/api/user/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ useServerPolicy: checked }),
+      });
+      if (!res.ok) {
+        setUseServerPolicy(previous);
+        setPolicyMessage({ type: "error", text: await readError(res, "Failed to change the policy source.") });
+        return;
+      }
+      showToast(checked ? "Using server policy" : "Using custom policy");
+    } catch {
+      setUseServerPolicy(previous);
+      setPolicyMessage({ type: "error", text: "Network error — the policy source was not changed." });
+    }
+  };
+
+  const handleSaveWeekendPolicy = async () => {
+    setIsSavingWeekendPolicy(true);
+    setPolicyMessage({ type: "", text: "" });
+    try {
+      const res = await fetch("/api/user/weekend-policy", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sundayOff: customSundayOff,
+          saturdayRule: customSaturdayRule,
+          customSaturdays,
+        }),
+      });
+      if (!res.ok) {
+        setPolicyMessage({ type: "error", text: await readError(res, "Failed to save weekend policy.") });
+        return;
+      }
+      setPolicyMessage({ type: "success", text: "Weekend policy saved." });
+      showToast("Weekend policy saved!");
+    } catch {
+      setPolicyMessage({ type: "error", text: "Network error — failed to save weekend policy." });
+    } finally {
+      setIsSavingWeekendPolicy(false);
+    }
+  };
+
+  const handleHolidaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newHolName || !newHolDate) return;
+    const durationMinutes = newHolType === "full" ? null : newHolDurationH * 60 + newHolDurationM;
+    if (durationMinutes !== null && (durationMinutes < 1 || durationMinutes > 1440)) {
+      setHolidayMessage({ type: "error", text: "A partial-day holiday needs a duration between 1 minute and 24 hours." });
+      return;
+    }
+    const wasEditing = Boolean(editingHolId);
+
+    setIsSavingHoliday(true);
+    setHolidayMessage({ type: "", text: "" });
+    try {
+      const res = await fetch(wasEditing ? `/api/user/holidays/${editingHolId}` : "/api/user/holidays", {
+        method: wasEditing ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newHolName, date: newHolDate, durationMinutes }),
+      });
+      if (!res.ok) {
+        setHolidayMessage({ type: "error", text: await readError(res, "Failed to save holiday.") });
+        return;
+      }
+
+      resetHolidayForm();
+      setHolidayMessage({ type: "success", text: wasEditing ? "Holiday updated." : "Holiday added." });
+      showToast(wasEditing ? "Holiday updated!" : "Holiday added!");
+      try {
+        setUserHolidays(await fetchUserHolidays());
+      } catch (err) {
+        setHolidayMessage({ type: "error", text: (err as Error).message });
+      }
+    } catch {
+      setHolidayMessage({ type: "error", text: "Network error — failed to save holiday." });
+    } finally {
+      setIsSavingHoliday(false);
+    }
+  };
+
+  const confirmDeleteHoliday = async () => {
+    if (!holidayToDelete) return;
+    const h = holidayToDelete;
+    setIsDeletingHoliday(true);
+    setHolidayMessage({ type: "", text: "" });
+    try {
+      const res = await fetch(`/api/user/holidays/${h.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        setHolidayMessage({ type: "error", text: await readError(res, "Failed to delete holiday.") });
+        return;
+      }
+      setUserHolidays((prev) => prev.filter((x) => x.id !== h.id));
+      if (editingHolId === h.id) resetHolidayForm();
+      setHolidayMessage({ type: "success", text: `Deleted “${h.name}”.` });
+    } catch {
+      setHolidayMessage({ type: "error", text: "Network error — failed to delete holiday." });
+    } finally {
+      setIsDeletingHoliday(false);
+      setHolidayToDelete(null);
+    }
+  };
 
   const handleProfileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,11 +335,7 @@ export default function SettingsClient() {
       });
 
       if (res.ok) {
-        window.dispatchEvent(
-          new CustomEvent("show-toast", {
-            detail: { message: "Profile updated successfully!" },
-          })
-        );
+        showToast("Profile updated successfully!");
         // Ask for permissions if toggled on
         if (notificationsEnabled && "Notification" in window) {
           if (
@@ -166,10 +346,9 @@ export default function SettingsClient() {
           }
         }
       } else {
-        const data = await res.json();
         setProfileMessage({
           type: "error",
-          text: data.error || "Failed to update profile.",
+          text: await readError(res, "Failed to update profile."),
         });
       }
     } catch {
@@ -193,10 +372,10 @@ export default function SettingsClient() {
       return;
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
       setPasswordMessage({
         type: "error",
-        text: "New password must be at least 6 characters.",
+        text: `New password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
       });
       setIsSavingPassword(false);
       return;
@@ -210,23 +389,28 @@ export default function SettingsClient() {
       });
 
       if (res.ok) {
+        // The change bumps sessionVersion, which invalidates every existing
+        // session. Upgrade this one with the token so this tab stays signed in.
+        const data = await res.json().catch(() => ({}));
+        try {
+          if (data?.sessionUpgradeToken) {
+            await updateSession({ sessionUpgradeToken: data.sessionUpgradeToken });
+          }
+        } catch (err) {
+          console.error("Failed to refresh session after password change:", err);
+        }
         setPasswordMessage({
           type: "success",
-          text: "Password changed successfully!",
+          text: "Password changed successfully! Other signed-in devices will need to sign in again.",
         });
-        window.dispatchEvent(
-          new CustomEvent("show-toast", {
-            detail: { message: "Password changed successfully!" },
-          })
-        );
+        showToast("Password changed successfully!");
         setCurrentPassword("");
         setNewPassword("");
         setConfirmPassword("");
       } else {
-        const data = await res.json();
         setPasswordMessage({
           type: "error",
-          text: data.error || "Failed to change password.",
+          text: await readError(res, "Failed to change password."),
         });
       }
     } catch {
@@ -333,11 +517,12 @@ export default function SettingsClient() {
           <div className="settings-section-body">
             <div className="settings-row">
               <div className="settings-row-info">
-                <label>Detected Timezone</label>
+                <label htmlFor="settings-timezone">Detected Timezone</label>
                 <p>This timezone is automatically detected and saved with your profile.</p>
               </div>
               <div className="settings-row-control">
                 <input
+                  id="settings-timezone"
                   type="text"
                   value={timezone}
                   disabled
@@ -363,12 +548,13 @@ export default function SettingsClient() {
               {/* Global Switch: Desktop Notifications */}
               <div className="settings-row">
                 <div className="settings-row-info">
-                  <label>Desktop Notifications</label>
+                  <label htmlFor="settings-notifications">Desktop Notifications</label>
                   <p>Enable push alerts and desktop popup notifications for work tracker activities.</p>
                 </div>
                 <div className="settings-row-control settings-control-end">
                   <label className="toggle-wrapper">
                     <input
+                      id="settings-notifications"
                       type="checkbox"
                       className="toggle-checkbox"
                       checked={notificationsEnabled}
@@ -382,12 +568,13 @@ export default function SettingsClient() {
               {/* Toggle 1: Notify on completion */}
               <div className={`settings-row ${!notificationsEnabled ? "disabled-row" : ""}`}>
                 <div className="settings-row-info">
-                  <label>Notify on Completion</label>
+                  <label htmlFor="settings-notify-completion">Notify on Completion</label>
                   <p>Send a desktop alert as soon as you complete your target work hours.</p>
                 </div>
                 <div className="settings-row-control settings-control-end">
                   <label className="toggle-wrapper">
                     <input
+                      id="settings-notify-completion"
                       type="checkbox"
                       className="toggle-checkbox"
                       checked={notifyOnCompletion}
@@ -402,12 +589,13 @@ export default function SettingsClient() {
               {/* Toggle 2: Constant notifications */}
               <div className={`settings-row ${!notificationsEnabled ? "disabled-row" : ""}`}>
                 <div className="settings-row-info">
-                  <label>Periodic Progress Alerts</label>
+                  <label htmlFor="settings-notify-constant">Periodic Progress Alerts</label>
                   <p>Receive constant updates of completed work time and remaining hours until complete.</p>
                 </div>
                 <div className="settings-row-control settings-control-end">
                   <label className="toggle-wrapper">
                     <input
+                      id="settings-notify-constant"
                       type="checkbox"
                       className="toggle-checkbox"
                       checked={notifyConstant}
@@ -423,11 +611,12 @@ export default function SettingsClient() {
               {notifyConstant && (
                 <div className={`settings-row animate-in ${!notificationsEnabled ? "disabled-row" : ""}`}>
                   <div className="settings-row-info">
-                    <label>Alert Interval</label>
+                    <label htmlFor="settings-notify-interval">Alert Interval</label>
                     <p>Choose how frequently you receive progress updates.</p>
                   </div>
                   <div className="settings-row-control">
                     <select
+                      id="settings-notify-interval"
                       value={notifyInterval}
                       onChange={(e) => setNotifyInterval(Number(e.target.value))}
                       disabled={!notificationsEnabled}
@@ -469,11 +658,11 @@ export default function SettingsClient() {
             <div className="settings-section-body">
               <div className="settings-row">
                 <div className="settings-row-info">
-                  <label>Time Format</label>
+                  <label id="settings-time-format-label">Time Format</label>
                   <p>Choose between 12-hour (AM/PM) and 24-hour display modes.</p>
                 </div>
                 <div className="settings-row-control">
-                  <div className="radio-group row-radio">
+                  <div className="radio-group row-radio" role="radiogroup" aria-labelledby="settings-time-format-label">
                     <label className="radio-label">
                       <input
                         type="radio"
@@ -500,14 +689,16 @@ export default function SettingsClient() {
 
               <div className="settings-row">
                 <div className="settings-row-info">
-                  <label>Work Duration</label>
+                  <label htmlFor="settings-work-hours">Work Duration</label>
                   <p>The daily quota of hours to track before hitting Overtime.</p>
                 </div>
                 <div className="settings-row-control">
                   <div className="dual-input">
                     <div className="input-half">
-                      <span className="input-label-small">Hrs</span>
+                      <span className="input-label-small" aria-hidden="true">Hrs</span>
                       <input
+                        id="settings-work-hours"
+                        aria-label="Work duration hours"
                         type="number"
                         value={workHours}
                         onChange={(e) => setWorkHours(Number(e.target.value))}
@@ -516,8 +707,9 @@ export default function SettingsClient() {
                       />
                     </div>
                     <div className="input-half">
-                      <span className="input-label-small">Min</span>
+                      <span className="input-label-small" aria-hidden="true">Min</span>
                       <input
+                        aria-label="Work duration minutes"
                         type="number"
                         value={workMinutes}
                         onChange={(e) => setWorkMinutes(Number(e.target.value))}
@@ -531,11 +723,12 @@ export default function SettingsClient() {
 
               <div className="settings-row">
                 <div className="settings-row-info">
-                  <label>Break Time Quota</label>
+                  <label htmlFor="settings-break-quota">Break Time Quota</label>
                   <p>Total allocated break limit per day in minutes.</p>
                 </div>
                 <div className="settings-row-control">
                   <input
+                    id="settings-break-quota"
                     type="number"
                     value={breakMinutes}
                     onChange={(e) => setBreakMinutes(Number(e.target.value))}
@@ -594,12 +787,15 @@ export default function SettingsClient() {
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       required
+                      autoComplete="current-password"
                       placeholder="••••••••"
                     />
                     <button
                       type="button"
                       className="password-toggle-btn"
                       onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                      aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+                      aria-pressed={showCurrentPassword}
                     >
                       {showCurrentPassword ? <RiEyeOffLine size={18} /> : <RiEyeLine size={18} />}
                     </button>
@@ -610,7 +806,7 @@ export default function SettingsClient() {
               <div className="settings-row">
                 <div className="settings-row-info">
                   <label htmlFor="newPassword">New Password</label>
-                  <p>Must be at least 6 characters long.</p>
+                  <p>Must be at least {MIN_PASSWORD_LENGTH} characters long.</p>
                 </div>
                 <div className="settings-row-control">
                   <div className="password-field-wrapper">
@@ -620,13 +816,16 @@ export default function SettingsClient() {
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       required
-                      minLength={6}
+                      minLength={MIN_PASSWORD_LENGTH}
+                      autoComplete="new-password"
                       placeholder="New password"
                     />
                     <button
                       type="button"
                       className="password-toggle-btn"
                       onClick={() => setShowNewPassword(!showNewPassword)}
+                      aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                      aria-pressed={showNewPassword}
                     >
                       {showNewPassword ? <RiEyeOffLine size={18} /> : <RiEyeLine size={18} />}
                     </button>
@@ -647,13 +846,16 @@ export default function SettingsClient() {
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       required
-                      minLength={6}
+                      minLength={MIN_PASSWORD_LENGTH}
+                      autoComplete="new-password"
                       placeholder="Confirm new password"
                     />
                     <button
                       type="button"
                       className="password-toggle-btn"
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                      aria-label={showConfirmPassword ? "Hide password confirmation" : "Show password confirmation"}
+                      aria-pressed={showConfirmPassword}
                     >
                       {showConfirmPassword ? <RiEyeOffLine size={18} /> : <RiEyeLine size={18} />}
                     </button>
@@ -687,33 +889,23 @@ export default function SettingsClient() {
           </div>
 
           <div className="settings-section-body">
+            <InlineMessage message={policyMessage} />
+
             {/* Toggle: Use Server Policy */}
             <div className="settings-row">
               <div className="settings-row-info">
-                <label>Use Events &amp; Holidays from Server</label>
+                <label htmlFor="settings-use-server-policy">Use Events &amp; Holidays from Server</label>
                 <p>When enabled, holidays and weekend-off schedule managed by admin will apply. When disabled, you can define your own.</p>
               </div>
               <div className="settings-row-control settings-control-end">
                 <label className="toggle-wrapper">
                   <input
+                    id="settings-use-server-policy"
                     type="checkbox"
                     className="toggle-checkbox"
                     checked={useServerPolicy}
-                    onChange={(e) => {
-                      setUseServerPolicy(e.target.checked);
-                      // Auto-save this preference
-                      fetch("/api/user/profile", {
-                        method: "PUT",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ useServerPolicy: e.target.checked }),
-                      }).then(() => {
-                        window.dispatchEvent(
-                          new CustomEvent("show-toast", {
-                            detail: { message: e.target.checked ? "Using server policy" : "Using custom policy" },
-                          })
-                        );
-                      });
-                    }}
+                    // Auto-saves this preference
+                    onChange={(e) => void handleUseServerPolicyChange(e.target.checked)}
                   />
                   <div className="toggle-slider"></div>
                 </label>
@@ -734,11 +926,12 @@ export default function SettingsClient() {
               <>
                 <div className="settings-row">
                   <div className="settings-row-info">
-                    <label>Saturday Off Rule</label>
+                    <label htmlFor="settings-saturday-rule">Saturday Off Rule</label>
                     <p>Choose which Saturdays are off-days.</p>
                   </div>
                   <div className="settings-row-control">
                     <select
+                      id="settings-saturday-rule"
                       value={customSaturdayRule}
                       onChange={(e) => {
                         setCustomSaturdayRule(e.target.value);
@@ -758,11 +951,11 @@ export default function SettingsClient() {
                 {customSaturdayRule === "custom" && (
                   <div className="settings-row">
                     <div className="settings-row-info">
-                      <label>Off Saturdays (Week #)</label>
+                      <label id="settings-off-saturdays-label">Off Saturdays (Week #)</label>
                       <p>Select which week numbers have Saturday off.</p>
                     </div>
                     <div className="settings-row-control">
-                      <div className="week-checkbox-group">
+                      <div className="week-checkbox-group" role="group" aria-labelledby="settings-off-saturdays-label">
                         {[1, 2, 3, 4, 5].map((w) => (
                           <label key={w} className="week-checkbox-item">
                             <input
@@ -793,29 +986,7 @@ export default function SettingsClient() {
                 type="button"
                 className="btn-primary"
                 disabled={isSavingWeekendPolicy}
-                onClick={async () => {
-                  setIsSavingWeekendPolicy(true);
-                  try {
-                    await fetch("/api/user/weekend-policy", {
-                      method: "PUT",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({
-                        sundayOff: customSundayOff,
-                        saturdayRule: customSaturdayRule,
-                        customSaturdays,
-                      }),
-                    });
-                    window.dispatchEvent(
-                      new CustomEvent("show-toast", {
-                        detail: { message: "Weekend policy saved!" },
-                      })
-                    );
-                  } catch {
-                    alert("Failed to save weekend policy");
-                  } finally {
-                    setIsSavingWeekendPolicy(false);
-                  }
-                }}
+                onClick={handleSaveWeekendPolicy}
               >
                 {isSavingWeekendPolicy ? <span className="spinner"></span> : "Save Weekend Policy"}
               </button>
@@ -835,55 +1006,17 @@ export default function SettingsClient() {
             </div>
 
             <div className="settings-section-body">
+              <InlineMessage message={holidayMessage} />
+
               <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!newHolName || !newHolDate) return;
-                  const durationMinutes = newHolType === "full" ? null : newHolDurationH * 60 + newHolDurationM;
-
-                  try {
-                    if (editingHolId) {
-                      await fetch(`/api/user/holidays/${editingHolId}`, {
-                        method: "PUT",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: newHolName, date: newHolDate, durationMinutes }),
-                      });
-                    } else {
-                      await fetch("/api/user/holidays", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: newHolName, date: newHolDate, durationMinutes }),
-                      });
-                    }
-
-                    // Refresh list
-                    const res = await fetch("/api/user/holidays");
-                    const data = await res.json();
-                    setUserHolidays(Array.isArray(data) ? data : []);
-
-                    // Reset form
-                    setNewHolName("");
-                    setNewHolDate("");
-                    setNewHolType("full");
-                    setNewHolDurationH(0);
-                    setNewHolDurationM(0);
-                    setEditingHolId(null);
-
-                    window.dispatchEvent(
-                      new CustomEvent("show-toast", {
-                        detail: { message: editingHolId ? "Holiday updated!" : "Holiday added!" },
-                      })
-                    );
-                  } catch {
-                    alert("Failed to save holiday");
-                  }
-                }}
+                onSubmit={handleHolidaySubmit}
                 className="holiday-form"
               >
                 <div className="settings-grid-2">
                   <div className="form-group">
-                    <label>Holiday Name</label>
+                    <label htmlFor="settings-hol-name">Holiday Name</label>
                     <input
+                      id="settings-hol-name"
                       type="text"
                       required
                       value={newHolName}
@@ -892,8 +1025,9 @@ export default function SettingsClient() {
                     />
                   </div>
                   <div className="form-group">
-                    <label>Date</label>
+                    <label htmlFor="settings-hol-date">Date</label>
                     <input
+                      id="settings-hol-date"
                       type="date"
                       required
                       value={newHolDate}
@@ -903,8 +1037,9 @@ export default function SettingsClient() {
                 </div>
                 <div className="settings-grid-2">
                   <div className="form-group">
-                    <label>Type</label>
+                    <label htmlFor="settings-hol-type">Type</label>
                     <select
+                      id="settings-hol-type"
                       value={newHolType}
                       onChange={(e) => setNewHolType(e.target.value as "full" | "partial")}
                       className="settings-select"
@@ -915,9 +1050,11 @@ export default function SettingsClient() {
                   </div>
                   {newHolType === "partial" && (
                     <div className="form-group">
-                      <label>Duration</label>
+                      <label htmlFor="settings-hol-hours">Duration</label>
                       <div className="duration-inputs">
                         <input
+                          id="settings-hol-hours"
+                          aria-label="Duration hours"
                           type="number"
                           min="0"
                           max="23"
@@ -931,6 +1068,7 @@ export default function SettingsClient() {
                           max="59"
                           value={newHolDurationM}
                           onChange={(e) => setNewHolDurationM(parseInt(e.target.value) || 0)}
+                          aria-label="Duration minutes"
                           placeholder="Mins"
                         />
                       </div>
@@ -939,23 +1077,12 @@ export default function SettingsClient() {
                 </div>
                 <div className="holiday-form-actions">
                   {editingHolId && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => {
-                        setEditingHolId(null);
-                        setNewHolName("");
-                        setNewHolDate("");
-                        setNewHolType("full");
-                        setNewHolDurationH(0);
-                        setNewHolDurationM(0);
-                      }}
-                    >
+                    <button type="button" className="btn-secondary" onClick={resetHolidayForm}>
                       Cancel
                     </button>
                   )}
-                  <button type="submit" className="btn-primary">
-                    {editingHolId ? "Update Holiday" : "Add Holiday"}
+                  <button type="submit" className="btn-primary" disabled={isSavingHoliday}>
+                    {isSavingHoliday ? <span className="spinner"></span> : editingHolId ? "Update Holiday" : "Add Holiday"}
                   </button>
                 </div>
               </form>
@@ -996,8 +1123,10 @@ export default function SettingsClient() {
                         <td>
                           <div className="holiday-table-actions">
                             <button
+                              type="button"
                               className="btn-secondary"
                               onClick={() => {
+                                setHolidayMessage({ type: "", text: "" });
                                 setEditingHolId(h.id);
                                 setNewHolName(h.name);
                                 setNewHolDate(h.date ? h.date.split("T")[0] : "");
@@ -1012,19 +1141,18 @@ export default function SettingsClient() {
                                 }
                               }}
                               title="Edit Holiday"
+                              aria-label={`Edit holiday ${h.name}`}
                             >
-                              <RiEdit2Line size={14} />
+                              <RiEdit2Line size={14} aria-hidden="true" />
                             </button>
                             <button
+                              type="button"
                               className="btn-secondary btn-delete-sm"
-                              onClick={async () => {
-                                if (!confirm(`Delete holiday: ${h.name}?`)) return;
-                                await fetch(`/api/user/holidays/${h.id}`, { method: "DELETE" });
-                                setUserHolidays((prev) => prev.filter((x) => x.id !== h.id));
-                              }}
+                              onClick={() => setHolidayToDelete(h)}
                               title="Delete Holiday"
+                              aria-label={`Delete holiday ${h.name}`}
                             >
-                              <RiDeleteBinLine size={14} />
+                              <RiDeleteBinLine size={14} aria-hidden="true" />
                             </button>
                           </div>
                         </td>
@@ -1037,6 +1165,17 @@ export default function SettingsClient() {
           </div>
         )}
 
+        {holidayToDelete && (
+          <ConfirmationModal
+            title="Delete Holiday"
+            message={`Delete holiday: ${holidayToDelete.name}?`}
+            confirmText="Delete"
+            confirmBtnClass="btn-modal-danger"
+            onClose={() => setHolidayToDelete(null)}
+            onConfirm={confirmDeleteHoliday}
+            isLoading={isDeletingHoliday}
+          />
+        )}
     </div>
   );
 }

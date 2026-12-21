@@ -1,16 +1,20 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { serverNow, setClockOffset } from "@/hooks/useNow";
 
 /**
- * Hook that fetches server time on mount and calculates a time offset
- * so that all timer operations use the server's clock instead of the
- * client's potentially tampered system clock.
+ * Fetches server time on mount and keeps a client→server offset so all timer
+ * operations use the server's clock instead of the (possibly wrong) device
+ * clock. The offset is published to the shared clock in useNow, so
+ * `serverNow()` / `useNow()` are corrected everywhere.
  *
- * Re-syncs every 30 minutes to account for clock drift.
+ * Re-syncs every 30 minutes to account for drift. `resync()` is throttled to
+ * once per 5 minutes unless forced.
  */
 
-const RESYNC_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
+const RESYNC_INTERVAL_MS = 30 * 60 * 1000;
+const MIN_RESYNC_GAP_MS = 5 * 60 * 1000;
 
 interface ServerTimeState {
   offset: number; // serverTime - clientTime
@@ -19,29 +23,19 @@ interface ServerTimeState {
   error: string | null;
 }
 
-async function fetchServerTime(): Promise<{ offset: number; latency: number }> {
+async function fetchServerTime(): Promise<number> {
   const clientBefore = Date.now();
-  const res = await fetch("/api/server-time");
+  const res = await fetch("/api/server-time", { cache: "no-store" });
   const clientAfter = Date.now();
-
-  if (!res.ok) {
-    throw new Error(`Server time fetch failed: ${res.status}`);
-  }
+  if (!res.ok) throw new Error(`Server time fetch failed: ${res.status}`);
 
   const data = await res.json();
-  const serverTime = data.serverTime as number;
+  const serverTime = Number(data.serverTime);
+  if (!Number.isFinite(serverTime)) throw new Error("Invalid server time");
 
-  // Estimate one-way latency as half the round-trip
-  const roundTrip = clientAfter - clientBefore;
-  const estimatedLatency = Math.floor(roundTrip / 2);
-
-  // The server timestamp was captured somewhere between clientBefore and clientAfter.
-  // Best estimate of client time at the moment server generated the timestamp:
-  const clientAtServerTime = clientBefore + estimatedLatency;
-
-  const offset = serverTime - clientAtServerTime;
-
-  return { offset, latency: estimatedLatency };
+  // The server stamped the time roughly half-way through the round trip.
+  const clientAtServerTime = clientBefore + Math.floor((clientAfter - clientBefore) / 2);
+  return serverTime - clientAtServerTime;
 }
 
 export function useServerTime() {
@@ -51,60 +45,39 @@ export function useServerTime() {
     lastSyncAt: null,
     error: null,
   });
+  const lastSyncRef = useRef(0);
+  const inFlightRef = useRef<Promise<void> | null>(null);
 
-  const offsetRef = useRef(0);
-  const syncIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const sync = useCallback(async (force = false) => {
+    if (inFlightRef.current) return inFlightRef.current;
+    if (!force && Date.now() - lastSyncRef.current < MIN_RESYNC_GAP_MS) return;
 
-  const sync = useCallback(async () => {
-    try {
-      const { offset } = await fetchServerTime();
-      offsetRef.current = offset;
-      setState({
-        offset,
-        isSynced: true,
-        lastSyncAt: Date.now(),
-        error: null,
-      });
-    } catch (err) {
-      // On failure, keep using previous offset (or 0 if never synced)
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : "Sync failed",
-      }));
-    }
+    const run = (async () => {
+      try {
+        const offset = await fetchServerTime();
+        lastSyncRef.current = Date.now();
+        setClockOffset(offset);
+        setState({ offset, isSynced: true, lastSyncAt: lastSyncRef.current, error: null });
+      } catch (err) {
+        // Keep using the previous offset (or 0 if never synced)
+        setState((prev) => ({ ...prev, error: err instanceof Error ? err.message : "Sync failed" }));
+      } finally {
+        inFlightRef.current = null;
+      }
+    })();
+    inFlightRef.current = run;
+    return run;
   }, []);
 
-  // Initial sync on mount + periodic re-sync
   useEffect(() => {
-    sync();
-
-    syncIntervalRef.current = setInterval(() => {
-      sync();
-    }, RESYNC_INTERVAL_MS);
-
-    return () => {
-      if (syncIntervalRef.current) clearInterval(syncIntervalRef.current);
-    };
+    void sync(true);
+    const interval = setInterval(() => void sync(true), RESYNC_INTERVAL_MS);
+    return () => clearInterval(interval);
   }, [sync]);
 
-  /**
-   * Returns the current time in milliseconds, adjusted by the server offset.
-   * This is the replacement for `Date.now()` throughout the timer code.
-   */
-  const getServerNow = useCallback((): number => {
-    return Date.now() + offsetRef.current;
-  }, []);
-
-  /**
-   * Creates a Date object using server-adjusted time.
-   */
-  const getServerDate = useCallback((): Date => {
-    return new Date(Date.now() + offsetRef.current);
-  }, []);
-
   return {
-    getServerNow,
-    getServerDate,
+    /** Server-corrected Date.now(). */
+    getServerNow: serverNow,
     isSynced: state.isSynced,
     lastSyncAt: state.lastSyncAt,
     timeOffset: state.offset,

@@ -1,11 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { RiRocketLine, RiEyeLine, RiEyeOffLine } from "@remixicon/react";
+import { RiRocketLine, RiEyeLine, RiEyeOffLine, RiMailCheckLine } from "@remixicon/react";
 import { getAppName } from "@/lib/brand";
+
+const MIN_PASSWORD = 8;
+
+interface SignupPolicy {
+  signupEnabled: boolean;
+  signupMode: string;
+  allowedDomains: string[];
+  verificationRequired: boolean;
+}
+
+function retryText(res: Response): string {
+  const secs = Number(res.headers.get("Retry-After"));
+  if (!Number.isFinite(secs) || secs <= 0) return "Too many attempts, try again in a few minutes.";
+  const mins = Math.ceil(secs / 60);
+  return `Too many attempts, try again in ${mins} minute${mins === 1 ? "" : "s"}.`;
+}
+
+function domainOf(email: string): string {
+  const at = email.lastIndexOf("@");
+  return at === -1 ? "" : email.slice(at + 1).trim().toLowerCase();
+}
+
+function domainHint(domains: string[]): string {
+  const list = domains.map((d) => `@${d}`);
+  if (list.length <= 1) return `Use your ${list[0] ?? "work"} email`;
+  return `Use your ${list.slice(0, -1).join(", ")} or ${list[list.length - 1]} email`;
+}
 
 export default function RegisterPage() {
   const [name, setName] = useState("");
@@ -16,7 +43,26 @@ export default function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [policy, setPolicy] = useState<SignupPolicy | null>(null);
+  const [checkInbox, setCheckInbox] = useState<string | null>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/signup-policy")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: SignupPolicy | null) => {
+        if (!cancelled && data) setPolicy(data);
+      })
+      .catch(() => {
+        // Offline / server error: show the form; the server still enforces the policy.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const domainsOnly = policy?.signupMode === "allowed_domains_only" && policy.allowedDomains.length > 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,8 +75,14 @@ export default function RegisterPage() {
       return;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (password.length < MIN_PASSWORD) {
+      setError(`Password must be at least ${MIN_PASSWORD} characters`);
+      setLoading(false);
+      return;
+    }
+
+    if (domainsOnly && policy && !policy.allowedDomains.includes(domainOf(email))) {
+      setError(`Sign-up is limited to: ${policy.allowedDomains.join(", ")}`);
       setLoading(false);
       return;
     }
@@ -42,10 +94,25 @@ export default function RegisterPage() {
         body: JSON.stringify({ name, email, password }),
       });
 
-      const data = await res.json();
+      if (res.status === 429) {
+        setError(retryText(res));
+        return;
+      }
+
+      const data: { error?: string; code?: string; verificationRequired?: boolean } = await res
+        .json()
+        .catch(() => ({}));
 
       if (!res.ok) {
+        if (data.code === "signup_closed") {
+          setPolicy((p) => (p ? { ...p, signupEnabled: false } : p));
+        }
         setError(data.error || "Registration failed");
+        return;
+      }
+
+      if (data.verificationRequired) {
+        setCheckInbox(email);
         return;
       }
 
@@ -69,6 +136,58 @@ export default function RegisterPage() {
     }
   };
 
+  if (checkInbox) {
+    return (
+      <div className="auth-container">
+        <div className="auth-card">
+          <div className="auth-header">
+            <div className="auth-brand-badge">
+              <RiMailCheckLine size={28} />
+            </div>
+            <h1>Check your inbox</h1>
+            <p className="auth-subtitle">One more step to finish signing up</p>
+          </div>
+          <div className="auth-result">
+            <div className="auth-success" role="status">
+              We sent a confirmation link to <strong>{checkInbox}</strong>.
+            </div>
+            <p>
+              Open the link in that email to confirm your address, then sign in. The link expires in 24 hours. Didn&apos;t
+              get it? Check your spam folder, or try signing in to send a new one.
+            </p>
+            <Link href="/login" className="btn-primary">
+              Go to sign in
+            </Link>
+          </div>
+        </div>
+        <div className="auth-glow" />
+      </div>
+    );
+  }
+
+  if (policy && !policy.signupEnabled) {
+    return (
+      <div className="auth-container">
+        <div className="auth-card">
+          <div className="auth-header">
+            <div className="auth-brand-badge">
+              <RiRocketLine size={28} />
+            </div>
+            <h1>Sign-up is closed</h1>
+            <p className="auth-subtitle">New {getAppName()} accounts can&apos;t be created right now</p>
+          </div>
+          <div className="auth-result">
+            <p>Ask an administrator to create an account for you or to open sign-up.</p>
+            <Link href="/login" className="btn-primary">
+              Back to sign in
+            </Link>
+          </div>
+        </div>
+        <div className="auth-glow" />
+      </div>
+    );
+  }
+
   return (
     <div className="auth-container">
       <div className="auth-card">
@@ -81,13 +200,21 @@ export default function RegisterPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="auth-form">
-          {error && <div className="auth-error">{error}</div>}
+          {error && (
+            <div className="auth-error" role="alert">
+              {error}
+            </div>
+          )}
+          {domainsOnly && policy && !error && (
+            <div className="auth-info">{domainHint(policy.allowedDomains)}</div>
+          )}
 
           <div className="form-group">
             <label htmlFor="name">Name</label>
             <input
               id="name"
               type="text"
+              autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Your name"
@@ -99,9 +226,10 @@ export default function RegisterPage() {
             <input
               id="email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder={domainsOnly && policy ? `you@${policy.allowedDomains[0]}` : "you@example.com"}
               required
             />
           </div>
@@ -112,9 +240,11 @@ export default function RegisterPage() {
               <input
                 id="password"
                 type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
+                minLength={MIN_PASSWORD}
                 required
               />
               <button
@@ -127,6 +257,7 @@ export default function RegisterPage() {
                 {showPassword ? <RiEyeOffLine size={18} /> : <RiEyeLine size={18} />}
               </button>
             </div>
+            <p className="auth-hint">At least {MIN_PASSWORD} characters</p>
           </div>
 
           <div className="form-group">
@@ -135,6 +266,7 @@ export default function RegisterPage() {
               <input
                 id="confirmPassword"
                 type={showConfirmPassword ? "text" : "password"}
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"

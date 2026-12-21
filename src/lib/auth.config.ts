@@ -1,5 +1,7 @@
 import type { NextAuthConfig } from "next-auth";
 
+// Edge-safe config shared with src/proxy.ts. Keep this free of DB imports —
+// DB-backed callbacks live in auth.ts.
 export const authConfig = {
   providers: [], // Empty array, populated in auth.ts
   session: {
@@ -11,7 +13,7 @@ export const authConfig = {
         token.id = user.id;
         token.isAdmin = user.isAdmin;
         token.notificationsEnabled = user.notificationsEnabled;
-        token.sessionVersion = (user as any).sessionVersion ?? 0;
+        token.sessionVersion = user.sessionVersion ?? 0;
       }
       return token;
     },

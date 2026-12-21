@@ -1,14 +1,30 @@
 /**
  * WorkTracker Service Worker
  *
+ * This is the ONLY service worker for scope "/". Push handling lives in
+ * /push-sw.js (vibe-message SDK) and is pulled in with importScripts so that
+ * offline caching and push notifications no longer replace each other.
+ * vibe-message is told to register "/sw.js" (see src/lib/vibe-client.ts).
+ *
  * Strategy:
  *  - Static assets (/_next/static/*) → Cache-First (long-lived, versioned)
  *  - App shell pages (/dashboard, /calendar, etc.) → Network-First with cache fallback
  *  - API routes (/api/*) → Network-Only (offline queue in useWorkTimer handles these)
- *  - Everything else → Network-First with cache fallback
+ *  - Page navigations → Network-First, falling back to the cached page or the
+ *    cached dashboard shell
+ *  - RSC payload requests (client-side navigation) → Network-First with a
+ *    cached copy of the same URL only; never an HTML fallback
  */
 
-const CACHE_VERSION = "wtt-v2";
+try {
+  importScripts("/push-sw.js");
+} catch (err) {
+  // Push handling unavailable — caching still works.
+  console.warn("[SW] Could not load push handlers:", err);
+}
+
+const CACHE_VERSION = "wtt-v4";
+const MAX_PAGE_ENTRIES = 40;
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const PAGE_CACHE = `${CACHE_VERSION}-pages`;
 
@@ -22,6 +38,11 @@ const STATIC_PATTERNS = [
 
 // API routes — never cache, always network only
 const API_PATTERN = /^\/api\//;
+
+// Local development: `next dev` serves CSS/JS under stable URLs whose content
+// changes on every edit, so Cache-First would pin stale styles and code.
+// On these hosts the worker only handles push and never caches.
+const IS_DEV_HOST = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(self.location.hostname);
 
 // Pages and assets to pre-cache on install (app shell)
 const PRECACHE_PAGES = [
@@ -66,6 +87,9 @@ self.addEventListener("fetch", (event) => {
   // Only handle same-origin requests
   if (url.origin !== location.origin) return;
 
+  // No caching in local development (see IS_DEV_HOST)
+  if (IS_DEV_HOST) return;
+
   // API routes → Network Only (never cache)
   if (API_PATTERN.test(url.pathname)) return;
 
@@ -75,9 +99,34 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // All other requests (pages) → Network First with page cache fallback
-  event.respondWith(networkFirst(request, PAGE_CACHE));
+  if (request.method !== "GET") return;
+
+  const isRsc =
+    url.searchParams.has("_rsc") || request.headers.get("RSC") === "1";
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirst(request, PAGE_CACHE, { shellFallback: true }));
+    return;
+  }
+
+  if (isRsc) {
+    event.respondWith(networkFirst(request, PAGE_CACHE, { shellFallback: false }));
+    return;
+  }
+  // Anything else: let the browser handle it normally.
 });
+
+// Clear cached pages when the user signs out (posted by clearUserLocalData).
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CLEAR_PAGE_CACHE") {
+    event.waitUntil(caches.delete(PAGE_CACHE));
+  }
+});
+
+async function trimCache(cache, max) {
+  const keys = await cache.keys();
+  for (let i = 0; i < keys.length - max; i++) await cache.delete(keys[i]);
+}
 
 // ── Strategies ────────────────────────────────────────────────────────────────
 
@@ -106,26 +155,29 @@ async function cacheFirst(request, cacheName) {
  * Network First: always try network, fall back to cache.
  * Best for HTML pages that should show fresh content when online.
  */
-async function networkFirst(request, cacheName) {
+async function networkFirst(request, cacheName, { shellFallback }) {
   const cache = await caches.open(cacheName);
 
   try {
     const response = await fetch(request);
-    // Only cache GET/HEAD requests
-    if (response.ok && (request.method === 'GET' || request.method === 'HEAD')) {
-      cache.put(request, response.clone());
+    // Don't cache redirects (e.g. to /login) or errors
+    if (response.ok && !response.redirected && response.type === "basic") {
+      cache.put(request, response.clone()).then(() => trimCache(cache, MAX_PAGE_ENTRIES));
     }
     return response;
   } catch {
-    // Network failed — serve from cache (only for cacheable requests)
-    if (request.method === 'GET' || request.method === 'HEAD') {
-      const cached = await cache.match(request);
-      if (cached) return cached;
+    const cached = await cache.match(request);
+    if (cached) return cached;
 
-      // No cache for this specific URL — try to serve the dashboard as app shell
-      const dashboardCached = await cache.match("/dashboard");
-      if (dashboardCached) return dashboardCached;
+    if (!shellFallback) {
+      // RSC request with nothing cached — fail so Next.js falls back to a
+      // full navigation instead of trying to parse HTML as an RSC payload.
+      return new Response("", { status: 503, statusText: "Offline" });
     }
+
+    // No cache for this specific page — serve the dashboard as app shell
+    const dashboardCached = await cache.match("/dashboard");
+    if (dashboardCached) return dashboardCached;
 
     return new Response(
       `<!DOCTYPE html>

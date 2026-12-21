@@ -1197,87 +1197,150 @@
 }
 
 /* ═══════════════════════════════════════════════
-   STALE TIMER BANNER
+   STALE TIMER (left running past midnight)
    ═══════════════════════════════════════════════ */
-.stale-timer-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
-  margin-bottom: 20px;
-  border-radius: var(--radius-md);
+.stale-timer-badge {
   background: var(--warning-bg, rgba(245, 166, 35, 0.08));
-  border: 1.5px solid var(--warning, #f5a623);
-  max-width: 1100px;
-  width: 100%;
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.stale-timer-content {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
   color: var(--warning, #f5a623);
-  flex: 1;
-  min-width: 0;
+  border-color: var(--warning, #f5a623);
 }
 
-.stale-timer-content > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
+.stale-timer-card input[type="datetime-local"] {
+  width: 100%;
 }
 
-.stale-timer-text {
+/* ═══════════════════════════════════════════════
+   SYNC STRIP / PUNCH SHORTCUT / UNDO TOAST
+   ═══════════════════════════════════════════════ */
+.dashboard-sync-strip {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 12px;
+
+  &:empty {
+    display: none;
+  }
+
+  .offline-banner {
+    margin-left: 0;
+  }
 }
 
-.stale-timer-text strong {
-  font-size: 0.9rem;
-  color: var(--text-main);
+.btn-punch-out:disabled,
+.btn-punch-in:disabled,
+.btn-start-day:disabled {
+  opacity: 0.6;
+  cursor: progress;
+  transform: none;
 }
 
-.stale-timer-text span {
-  font-size: 0.8rem;
-  color: var(--text-muted);
+.kbd-hint {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  opacity: 0.85;
 }
 
-.btn-terminate {
+@media (hover: none) {
+  .kbd-hint {
+    display: none;
+  }
+}
+
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 1100;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  padding: 10px 18px;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
   border-radius: var(--radius-md);
-  border: none;
-  background: var(--warning, #f5a623);
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 700;
-  font-family: var(--font-heading);
-  cursor: pointer;
-  transition: all var(--transition);
-}
+  background: var(--card-bg, #1f2430);
+  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  color: var(--text-main);
+  font-size: 0.875rem;
+  overflow: hidden;
+  animation: undoToastIn 0.2s ease-out;
 
-.btn-terminate:hover {
-  opacity: 0.9;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(245, 166, 35, 0.3);
-}
-
-@media (max-width: 640px) {
-  .stale-timer-banner {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 14px;
+  &__text {
+    white-space: nowrap;
   }
 
-  .btn-terminate {
-    justify-content: center;
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--accent-subtle);
+    color: var(--accent-primary);
+    font-weight: 700;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--accent-subtle-border);
+    }
   }
+
+  &__bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: 100%;
+    background: var(--accent-primary);
+    transform-origin: left;
+    animation-name: undoToastCountdown;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+  }
+}
+
+@keyframes undoToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes undoToastCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .undo-toast {
+    animation: none;
+  }
+}
+
+.notes-status--queued {
+  color: var(--warning, #d4943a);
+}
+
+.notes-status--error {
+  color: var(--danger, #e54d4d);
 }
 
 /* ═══════════════════════════════════════════════

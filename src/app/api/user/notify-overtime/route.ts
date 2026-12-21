@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { vibeServerClient } from "@/lib/vibe-server-client";
 
-export async function POST(request: Request) {
+export async function POST() {
   const session = await auth();
 
   if (!session || !session.user || !session.user.id) {

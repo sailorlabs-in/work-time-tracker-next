@@ -7,8 +7,8 @@ import { vibeClient, getStoredUserEmail } from "@/lib/vibe-client";
 /**
  * ServiceWorkerRegistrar
  *
- * Registers /sw.js on first mount and re-registers push notifications
- * if the user was previously registered (stored in localStorage).
+ * Registers /sw.js (the app's only service worker; it also carries the push
+ * handlers) and keeps the push registration bound to the signed-in user.
  */
 export default function ServiceWorkerRegistrar() {
   const { data: session } = useSession();
@@ -18,10 +18,8 @@ export default function ServiceWorkerRegistrar() {
     if (!("serviceWorker" in navigator)) return;
 
     navigator.serviceWorker
-      .register("/sw.js", { scope: "/" })
+      .register("/sw.js", { scope: "/", updateViaCache: "none" })
       .then((reg) => {
-        console.log("[SW] Registered:", reg.scope);
-
         // Immediately check for updates on page load
         reg.update().catch(() => {});
       })
@@ -30,39 +28,30 @@ export default function ServiceWorkerRegistrar() {
       });
   }, []);
 
-  // Re-register push notifications if user is logged in and was previously registered
+  // Keep the push registration pointed at the CURRENT user. If this browser
+  // was previously registered for someone else, move it over to this user.
   useEffect(() => {
-    if (!session?.user?.email) return;
-
+    const currentEmail = session?.user?.email;
+    if (!currentEmail || !vibeClient) return;
+    const client = vibeClient;
     const storedEmail = getStoredUserEmail();
-    const currentEmail = session.user.email;
 
-    // If there's a stored email, ensure the device is registered
-    if (storedEmail || currentEmail) {
-      const emailToRegister = storedEmail || currentEmail;
-
-      (async () => {
-        try {
-          if (!vibeClient) {
-            console.warn("[VAPID] vibeClient not initialized");
-            return;
-          }
-          console.log(
-            "[VAPID] Re-registering device for:",
-            emailToRegister
-          );
-          await vibeClient.registerDevice({
-            externalUserId: emailToRegister,
-          });
-          console.log("[VAPID] Device re-registered successfully");
-        } catch (err) {
-          console.error(
-            "[VAPID] Failed to re-register push notifications:",
-            err
-          );
+    (async () => {
+      try {
+        if (storedEmail && storedEmail !== currentEmail) {
+          await client.unregisterDevice(storedEmail).catch(() => {});
         }
-      })();
-    }
+        // Only (re-)register if the user already opted in on this browser,
+        // or the browser permission was granted earlier.
+        const permitted =
+          typeof Notification !== "undefined" && Notification.permission === "granted";
+        if (storedEmail || permitted) {
+          await client.registerDevice({ externalUserId: currentEmail });
+        }
+      } catch (err) {
+        console.error("[push] Failed to refresh push registration:", err);
+      }
+    })();
   }, [session?.user?.email]);
 
   // Renders nothing — purely side-effect

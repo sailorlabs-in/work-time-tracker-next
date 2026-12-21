@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { HolidayInputSchema } from "@/lib/api-services";
+import { dateKeyToDbDate } from "@/lib/time";
+import { parseJson } from "@/lib/validation";
+import { audit, diffFields, sessionActor } from "@/lib/audit";
+
+const HolidayPatchSchema = HolidayInputSchema.partial();
 
 // PUT — Update a user's custom holiday
 export async function PUT(
@@ -14,8 +20,9 @@ export async function PUT(
     }
 
     const { id } = await params;
-    const body = await req.json();
-    const { name, date, durationMinutes } = body;
+    const parsed = await parseJson(req, HolidayPatchSchema);
+    if (!parsed.ok) return parsed.response;
+    const { name, date, durationMinutes } = parsed.data;
 
     // Verify ownership
     const existing = await prisma.userHoliday.findUnique({ where: { id } });
@@ -27,9 +34,21 @@ export async function PUT(
       where: { id },
       data: {
         name: name || existing.name,
-        date: date ? new Date(date) : existing.date,
+        date: date ? dateKeyToDbDate(date) : existing.date,
         durationMinutes: durationMinutes !== undefined ? durationMinutes : existing.durationMinutes,
       },
+    });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "user_holiday.update",
+      entity: "UserHoliday",
+      entityId: id,
+      details: diffFields(
+        { name: existing.name, date: existing.date, durationMinutes: existing.durationMinutes },
+        { name: updated.name, date: updated.date, durationMinutes: updated.durationMinutes },
+      ),
+      req,
     });
 
     return NextResponse.json(updated);
@@ -44,7 +63,7 @@ export async function PUT(
 
 // DELETE — Delete a user's custom holiday
 export async function DELETE(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
@@ -62,6 +81,19 @@ export async function DELETE(
     }
 
     await prisma.userHoliday.delete({ where: { id } });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "user_holiday.delete",
+      entity: "UserHoliday",
+      entityId: id,
+      details: {
+        name: existing.name,
+        date: existing.date.toISOString().slice(0, 10),
+        durationMinutes: existing.durationMinutes,
+      },
+      req,
+    });
 
     return NextResponse.json({ success: true });
   } catch (error) {

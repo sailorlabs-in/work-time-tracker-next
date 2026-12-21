@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 
 export interface OnlineStatus {
   isOnline: boolean;
@@ -10,6 +10,17 @@ export interface OnlineStatus {
 const HEALTH_PING_MS = 30_000; // 30 seconds
 const HEALTH_URL = "/api/health";
 
+function subscribeOnline(cb: () => void) {
+  window.addEventListener("online", cb);
+  window.addEventListener("offline", cb);
+  return () => {
+    window.removeEventListener("online", cb);
+    window.removeEventListener("offline", cb);
+  };
+}
+const getOnline = () => navigator.onLine;
+const getOnlineServer = () => true;
+
 /**
  * useOnlineStatus
  *
@@ -17,61 +28,50 @@ const HEALTH_URL = "/api/health";
  *  1. browser navigator.onLine + online/offline events
  *  2. periodic lightweight ping to /api/health (server-reachable check)
  *
- * Returns { isOnline, isServerReachable }
  *  - isOnline: false  → no network at all
- *  - isServerReachable: false → network up but server is down
+ *  - isServerReachable: false → network down, or network up but server down
  */
 export function useOnlineStatus(): OnlineStatus {
-  const [isOnline, setIsOnline] = useState(
-    typeof navigator !== "undefined" ? navigator.onLine : true,
-  );
-  const [isServerReachable, setIsServerReachable] = useState(true);
-  const pingRef = useRef<NodeJS.Timeout | null>(null);
-
-  const pingServer = useCallback(async () => {
-    // If browser says offline, skip the ping immediately
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setIsServerReachable(false);
-      return;
-    }
-    try {
-      const res = await fetch(HEALTH_URL, {
-        method: "GET",
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000), // 5s timeout
-      });
-      setIsServerReachable(res.ok);
-    } catch {
-      setIsServerReachable(false);
-    }
-  }, []);
+  const isOnline = useSyncExternalStore(subscribeOnline, getOnline, getOnlineServer);
+  const [serverReachable, setServerReachable] = useState(true);
 
   useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      // Immediately ping server when browser says we're back
-      pingServer();
+    let cancelled = false;
+
+    const ping = async () => {
+      if (!navigator.onLine) return;
+      try {
+        const res = await fetch(HEALTH_URL, {
+          method: "GET",
+          cache: "no-store",
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!cancelled) setServerReachable(res.ok);
+      } catch {
+        if (!cancelled) setServerReachable(false);
+      }
     };
-    const handleOffline = () => {
-      setIsOnline(false);
-      setIsServerReachable(false);
+
+    // Skip the periodic ping while the tab is hidden; re-check on return.
+    const periodic = () => {
+      if (document.visibilityState === "visible") void ping();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void ping();
     };
 
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-
-    // Initial ping on mount
-    pingServer();
-
-    // Periodic health-check
-    pingRef.current = setInterval(pingServer, HEALTH_PING_MS);
+    void ping();
+    const interval = setInterval(periodic, HEALTH_PING_MS);
+    window.addEventListener("online", ping);
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-      if (pingRef.current) clearInterval(pingRef.current);
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener("online", ping);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [pingServer]);
+  }, []);
 
-  return { isOnline, isServerReachable };
+  return { isOnline, isServerReachable: isOnline && serverReachable };
 }

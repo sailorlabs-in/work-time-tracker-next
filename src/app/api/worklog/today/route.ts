@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { getUserTimeZone, workLogDayWhere } from "@/lib/api-services";
+import { dateKeyInTz } from "@/lib/time";
 
 /**
  * DELETE /api/worklog/today
- * Deletes ALL work log entries for the authenticated user for today (local date),
- * then clears the timer state from the backend as well.
+ * Deletes ALL work log entries for the authenticated user for today (in the
+ * user's timezone), then clears the timer state from the backend as well.
  */
 export async function DELETE() {
   try {
@@ -13,24 +15,16 @@ export async function DELETE() {
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const userId = session.user.id;
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const tz = await getUserTimeZone(userId);
+    const todayKey = dateKeyInTz(Date.now(), tz);
 
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    const { count } = await prisma.workLog.deleteMany({
-      where: {
-        userId: session.user.id,
-        date: { gte: todayStart, lte: todayEnd },
-      },
-    });
-
-    // Also wipe the timer state so the dashboard resets
-    await prisma.timerState.deleteMany({
-      where: { userId: session.user.id },
-    });
+    const [{ count }] = await prisma.$transaction([
+      prisma.workLog.deleteMany({ where: workLogDayWhere(userId, todayKey, tz) }),
+      // Also wipe the timer state so the dashboard resets
+      prisma.timerState.deleteMany({ where: { userId } }),
+    ]);
 
     return NextResponse.json({ success: true, deletedCount: count });
   } catch (error) {

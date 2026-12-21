@@ -19,6 +19,7 @@ export async function GET() {
         workHours: true,
         workMinutes: true,
         createdAt: true,
+        emailVerified: true,
         timerState: {
           select: {
             isActive: true,
@@ -64,6 +65,7 @@ export async function GET() {
         workHours: u.workHours,
         workMinutes: u.workMinutes,
         createdAt: u.createdAt,
+        emailVerified: u.emailVerified,
         activeTimer: isTimerActive
           ? {
               isActive: true,

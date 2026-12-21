@@ -4,15 +4,18 @@ const baseUrl = process.env.NEXT_PUBLIC_NOTIFICATION_BASE_URL;
 const appId = process.env.NEXT_PUBLIC_NOTIFICATION_APP_ID;
 const publicKey = process.env.NEXT_PUBLIC_NOTIFICATION_PUBLIC_KEY;
 
-// Debug: Log environment variables on load
-if (typeof window !== 'undefined') {
-  console.log('[VIBE] Environment Check:', {
-    baseUrl: baseUrl ? '✓ set' : '✗ missing',
-    appId: appId ? '✓ set' : '✗ missing',
-    publicKey: publicKey ? '✓ set' : '✗ missing',
-    baseUrlValue: baseUrl,
-  });
+if (
+  typeof window !== 'undefined' &&
+  process.env.NODE_ENV !== 'production' &&
+  (!baseUrl || !appId || !publicKey)
+) {
+  console.warn('[VIBE] Push notifications disabled: NEXT_PUBLIC_NOTIFICATION_* env vars are not all set');
 }
+
+// The app's single service worker (public/sw.js) imports the push handlers,
+// so vibe-message must register that file instead of its default /push-sw.js —
+// two workers on scope "/" would keep replacing each other.
+const SERVICE_WORKER_PATH = '/sw.js';
 
 const VAPID_STORAGE_KEY = 'wtt_vapid_key';
 const USER_EMAIL_STORAGE_KEY = 'wtt_user_email';
@@ -109,19 +112,11 @@ export async function registerDevice(options: RegisterDeviceOptions): Promise<vo
     // Store the user email for later reference
     storeUserEmail(options.externalUserId);
 
-    // Try to use stored VAPID if available
-    const storedVapid = getStoredVapidKey();
-    if (storedVapid) {
-      console.log('[VAPID] Using stored VAPID key');
-    }
-
-    // Call the base registerDevice method
-    await baseVibeClient.registerDevice(options);
-
-    // After successful registration, store the subscription details
-    // Note: The vibe-message library handles VAPID internally, 
-    // but we store a flag to know we're registered
-    console.log('[VAPID] Device registered successfully');
+    await baseVibeClient.registerDevice({
+      serviceWorkerPath: SERVICE_WORKER_PATH,
+      serviceWorkerScope: '/',
+      ...options,
+    });
   } catch (err) {
     console.error('[VAPID] Failed to register device:', err);
     throw err;
@@ -141,8 +136,6 @@ export async function unregisterDevice(externalUserId: string): Promise<void> {
     // Clear stored credentials
     clearVapidKey();
     clearUserEmail();
-
-    console.log('[VAPID] Device unregistered and VAPID cleared');
   } catch (err) {
     console.error('[VAPID] Failed to unregister device:', err);
     // Still clear the stored data even if unregistration fails

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { HolidayInputSchema } from "@/lib/api-services";
+import { dateKeyToDbDate } from "@/lib/time";
+import { parseJson } from "@/lib/validation";
+import { audit, diffFields, sessionActor } from "@/lib/audit";
 
 export async function DELETE(
   req: Request,
@@ -14,8 +18,26 @@ export async function DELETE(
 
     const { id } = await params;
 
-    await prisma.holiday.delete({
+    const existing = await prisma.holiday.findUnique({ where: { id } });
+    const { count } = await prisma.holiday.deleteMany({
       where: { id },
+    });
+    if (count === 0 || !existing) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    await audit({
+      actor: sessionActor(session),
+      action: "holiday.delete",
+      targetUserId: null,
+      entity: "Holiday",
+      entityId: id,
+      details: {
+        name: existing.name,
+        date: existing.date.toISOString().slice(0, 10),
+        durationMinutes: existing.durationMinutes,
+      },
+      req,
     });
 
     return NextResponse.json({ success: true });
@@ -39,20 +61,35 @@ export async function PUT(
     }
 
     const { id } = await params;
-    const body = await req.json();
-    const { name, date, durationMinutes } = body;
+    const parsed = await parseJson(req, HolidayInputSchema);
+    if (!parsed.ok) return parsed.response;
+    const { name, date, durationMinutes } = parsed.data;
 
-    if (!name || !date) {
-      return NextResponse.json({ error: "Name and date are required" }, { status: 400 });
+    const existing = await prisma.holiday.findUnique({ where: { id } });
+    if (!existing) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
     const updatedHoliday = await prisma.holiday.update({
       where: { id },
       data: {
         name,
-        date: new Date(date),
+        date: dateKeyToDbDate(date),
         durationMinutes: durationMinutes ?? null,
       },
+    });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "holiday.update",
+      targetUserId: null,
+      entity: "Holiday",
+      entityId: id,
+      details: diffFields(
+        { name: existing.name, date: existing.date, durationMinutes: existing.durationMinutes },
+        { name: updatedHoliday.name, date: updatedHoliday.date, durationMinutes: updatedHoliday.durationMinutes },
+      ),
+      req,
     });
 
     return NextResponse.json(updatedHoliday);
