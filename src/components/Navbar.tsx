@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
+import { clearUserLocalData } from "@/lib/clientStorage";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import ThemeToggle from "./ThemeToggle";
@@ -13,23 +14,11 @@ import {
   RiCalendarLine,
   RiSettings4Line,
   RiLogoutBoxRLine,
+  RiSuitcaseLine,
 } from "@remixicon/react";
+import NotificationBell from "./NotificationBell";
 import { vibeClient } from "@/lib/vibe-client";
 import { getAppName } from "@/lib/brand";
-
-function getUserInitials(name?: string | null, email?: string | null): string {
-  if (name && name.trim()) {
-    const parts = name.trim().split(/\s+/);
-    if (parts.length >= 2) {
-      return (parts[0][0] + parts[1][0]).toUpperCase();
-    }
-    return name.slice(0, 2).toUpperCase();
-  }
-  if (email && email.trim()) {
-    return email.slice(0, 2).toUpperCase();
-  }
-  return "ME";
-}
 
 export default function Navbar() {
   const { data: session } = useSession();
@@ -45,7 +34,6 @@ export default function Navbar() {
     setIsSignoutModalOpen(true);
   };
 
-  const initials = getUserInitials(session.user?.name, session.user?.email);
   const displayName =
     session.user?.name || session.user?.email?.split("@")[0] || "My Account";
 
@@ -56,6 +44,8 @@ export default function Navbar() {
           <img src="/favicon.ico" alt="" className="brand-logo" />
           <span className="brand-text">{getAppName()}</span>
         </Link>
+
+        <NotificationBell isAdmin={Boolean(session.user?.isAdmin)} />
 
         <button
           type="button"
@@ -86,6 +76,15 @@ export default function Navbar() {
             >
               <RiCalendarLine size={18} />
               <span>Calendar</span>
+            </Link>
+            <Link
+              href="/leave"
+              className={`nav-link ${pathname === "/leave" ? "active" : ""}`}
+              aria-current={pathname === "/leave" ? "page" : undefined}
+              onClick={closeMenu}
+            >
+              <RiSuitcaseLine size={18} aria-hidden="true" />
+              <span>Leave</span>
             </Link>
             {session.user?.isAdmin && (
               <Link
@@ -162,6 +161,7 @@ export default function Navbar() {
                       pushErr,
                     );
                   }
+                  clearUserLocalData();
                   signOut();
                 }}
               >
