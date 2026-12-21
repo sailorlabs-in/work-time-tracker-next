@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useState } from "react";
 import {
   RiNotification3Line,
@@ -7,30 +9,51 @@ import {
   RiCupLine,
   RiDeleteBinLine,
 } from "@remixicon/react";
-import { CustomNotification } from "@/hooks/useWorkTimer";
+import type { CustomNotification } from "@/types/timer";
+import { formatClockTime } from "@/lib/time";
+
+type NotifType = CustomNotification["type"];
+
+const DEFAULT_VALUE: Record<NotifType, string> = {
+  time: "18:00",
+  complete: "08:00",
+  overtime: "01:00",
+  punch_out: "00:15",
+};
+
+/** "18:00" → "06:00 PM" / "18:00" following the user's preference. */
+function formatAlertClock(value: string, timeFormat: "12h" | "24h"): string {
+  const [h, m] = value.split(":").map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return value;
+  return formatClockTime(new Date(2000, 0, 1, h, m), timeFormat);
+}
 
 interface TodayNotificationsCardProps {
   customNotifications: CustomNotification[];
-  addCustomNotification: (
-    type: "time" | "complete" | "overtime" | "punch_out",
-    value: string,
-    title?: string,
-  ) => void;
+  timeFormat: "12h" | "24h";
+  addCustomNotification: (type: NotifType, value: string, title?: string) => void;
   deleteCustomNotification: (id: string) => void;
 }
 
 export default function TodayNotificationsCard({
   customNotifications,
+  timeFormat,
   addCustomNotification,
   deleteCustomNotification,
 }: TodayNotificationsCardProps) {
   const [showAddForm, setShowAddForm] = useState(false);
-  const [newNotifType, setNewNotifType] = useState<
-    "time" | "complete" | "overtime" | "punch_out"
-  >("time");
-  const [newNotifValue, setNewNotifValue] = useState("18:00");
+  const [newNotifType, setNewNotifType] = useState<NotifType>("time");
+  const [newNotifValue, setNewNotifValue] = useState(DEFAULT_VALUE.time);
   const [newNotifTitle, setNewNotifTitle] = useState("");
   const [formError, setFormError] = useState("");
+
+  const resetForm = () => {
+    // Reset to the default for the selected type so the next add works.
+    setNewNotifValue(DEFAULT_VALUE[newNotifType]);
+    setNewNotifTitle("");
+    setFormError("");
+    setShowAddForm(false);
+  };
 
   const handleAddNotificationSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,10 +81,7 @@ export default function TodayNotificationsCard({
       newNotifValue,
       newNotifType === "time" ? newNotifTitle || "Clock Time Alert" : undefined,
     );
-    setNewNotifValue("");
-    setNewNotifTitle("");
-    setFormError("");
-    setShowAddForm(false);
+    resetForm();
   };
 
   return (
@@ -75,6 +95,7 @@ export default function TodayNotificationsCard({
         </div>
         {!showAddForm && (
           <button
+            type="button"
             onClick={() => setShowAddForm(true)}
             className="btn-add-alert"
           >
@@ -89,7 +110,7 @@ export default function TodayNotificationsCard({
             className="notif-add-form"
           >
             {formError && (
-              <div className="notif-form-error">
+              <div className="notif-form-error" role="alert">
                 {formError}
               </div>
             )}
@@ -101,18 +122,10 @@ export default function TodayNotificationsCard({
                 className="notif-select"
                 value={newNotifType}
                 onChange={(e) => {
-                  const type = e.target.value as "time" | "complete" | "overtime" | "punch_out";
+                  const type = e.target.value as NotifType;
                   setNewNotifType(type);
                   setFormError("");
-                  if (type === "time") {
-                    setNewNotifValue("18:00");
-                  } else if (type === "complete") {
-                    setNewNotifValue("08:00");
-                  } else if (type === "overtime") {
-                    setNewNotifValue("01:00");
-                  } else if (type === "punch_out") {
-                    setNewNotifValue("00:15");
-                  }
+                  setNewNotifValue(DEFAULT_VALUE[type]);
                 }}
               >
                 <option value="time">Notify me at (local time)</option>
@@ -160,12 +173,7 @@ export default function TodayNotificationsCard({
             <div className="notif-form-actions">
               <button
                 type="button"
-                onClick={() => {
-                  setShowAddForm(false);
-                  setNewNotifValue("");
-                  setNewNotifTitle("");
-                  setFormError("");
-                }}
+                onClick={resetForm}
                 className="btn-secondary"
               >
                 Cancel
@@ -193,7 +201,7 @@ export default function TodayNotificationsCard({
 
               if (notif.type === "time") {
                 icon = <RiTimeLine size={16} className="stat-icon" />;
-                text = `Notify at ${notif.value} for reason: ${notif.title || "Clock Time Alert"}`;
+                text = `Notify at ${formatAlertClock(notif.value, timeFormat)} for reason: ${notif.title || "Clock Time Alert"}`;
               } else if (notif.type === "complete") {
                 icon = <RiCheckLine size={16} className="stat-icon stat-icon-success" />;
                 text = `You completed your ${notif.value} time`;
@@ -222,9 +230,11 @@ export default function TodayNotificationsCard({
                     )}
                   </div>
                   <button
+                    type="button"
                     onClick={() => deleteCustomNotification(notif.id)}
                     className="notif-delete-btn"
                     title="Delete notification"
+                    aria-label={`Delete notification: ${text}`}
                   >
                     <RiDeleteBinLine size={15} />
                   </button>

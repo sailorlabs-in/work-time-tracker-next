@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { HolidayInputSchema } from "@/lib/api-services";
+import { dateKeyToDbDate } from "@/lib/time";
+import { parseJson } from "@/lib/validation";
+import { audit, sessionActor } from "@/lib/audit";
 
 export async function GET() {
   try {
@@ -27,20 +31,27 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
     }
 
-    const body = await req.json();
-    const { name, date, durationMinutes } = body;
-
-    if (!name || !date) {
-      return NextResponse.json({ error: "Name and date are required" }, { status: 400 });
-    }
+    const parsed = await parseJson(req, HolidayInputSchema);
+    if (!parsed.ok) return parsed.response;
+    const { name, date, durationMinutes } = parsed.data;
 
     const holiday = await prisma.holiday.create({
       data: {
         name,
-        date: new Date(date),
+        date: dateKeyToDbDate(date),
         durationMinutes: durationMinutes ?? null,
         adminId: session.user.id,
       },
+    });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "holiday.create",
+      targetUserId: null,
+      entity: "Holiday",
+      entityId: holiday.id,
+      details: { name, date, durationMinutes: holiday.durationMinutes },
+      req,
     });
 
     return NextResponse.json(holiday, { status: 201 });

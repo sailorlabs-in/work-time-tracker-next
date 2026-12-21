@@ -26,6 +26,12 @@
     color: #c4b5fd;
   }
 
+  &--pending {
+    background: linear-gradient(90deg, rgba(212, 148, 58, 0.16), rgba(212, 148, 58, 0.08));
+    border-bottom: 1px solid rgba(212, 148, 58, 0.35);
+    color: var(--warning, #d4943a);
+  }
+
   &--synced {
     background: linear-gradient(90deg, rgba(16, 185, 129, 0.15), rgba(16, 185, 129, 0.08));
     border-bottom: 1px solid rgba(16, 185, 129, 0.3);
@@ -54,6 +60,22 @@
     background: rgba(239, 68, 68, 0.2);
     border: 1px solid rgba(239, 68, 68, 0.3);
     color: #fca5a5;
+  }
+
+  &__retry {
+    padding: 0.1rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: rgba(212, 148, 58, 0.15);
+    }
   }
 
   &__spin {

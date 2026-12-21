@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { audit, sessionActor } from "@/lib/audit";
 
 export async function PUT(
   request: Request,
@@ -28,6 +29,16 @@ export async function PUT(
         sessionVersion: { increment: 1 },
       },
       select: { id: true, name: true, email: true, isAdmin: true },
+    });
+
+    await audit({
+      actor: sessionActor(session),
+      action: "admin.grant",
+      targetUserId: id,
+      entity: "User",
+      entityId: id,
+      details: { email: updatedUser.email, isAdmin: { from: userToUpdate.isAdmin, to: true } },
+      req: request,
     });
 
     return NextResponse.json(updatedUser);

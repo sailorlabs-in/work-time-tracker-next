@@ -27,6 +27,7 @@ export default async function DashboardPage() {
     <DashboardClient
       initialTimerState={timerState}
       userProfile={userProfile}
+      userId={session.user.id}
     />
   );
 }

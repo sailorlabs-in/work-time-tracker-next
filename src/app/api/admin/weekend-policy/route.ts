@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { WeekendPolicyInputSchema } from "@/lib/api-services";
+import { parseJson } from "@/lib/validation";
+import { audit, diffFields, sessionActor } from "@/lib/audit";
 
 // GET — Retrieve the global weekend policy
 export async function GET() {
@@ -58,11 +61,12 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const body = await req.json();
-    const { sundayOff, saturdayRule, customSaturdays } = body;
+    const parsed = await parseJson(req, WeekendPolicyInputSchema);
+    if (!parsed.ok) return parsed.response;
+    const { sundayOff, saturdayRule, customSaturdays } = parsed.data;
 
     // Get existing policy or create new one
-    let existing = await prisma.weekendPolicy.findFirst();
+    const existing = await prisma.weekendPolicy.findFirst();
 
     if (existing) {
       const updated = await prisma.weekendPolicy.update({
@@ -70,9 +74,21 @@ export async function PUT(req: Request) {
         data: {
           sundayOff: sundayOff !== undefined ? sundayOff : existing.sundayOff,
           saturdayRule: saturdayRule || existing.saturdayRule,
-          customSaturdays: customSaturdays !== undefined ? customSaturdays : existing.customSaturdays,
+          ...(customSaturdays !== undefined ? { customSaturdays } : {}),
           updatedBy: session.user.id,
         },
+      });
+      await audit({
+        actor: sessionActor(session),
+        action: "weekend_policy.update",
+        targetUserId: null,
+        entity: "WeekendPolicy",
+        entityId: updated.id,
+        details: diffFields(
+          { sundayOff: existing.sundayOff, saturdayRule: existing.saturdayRule, customSaturdays: existing.customSaturdays },
+          { sundayOff: updated.sundayOff, saturdayRule: updated.saturdayRule, customSaturdays: updated.customSaturdays },
+        ),
+        req,
       });
       return NextResponse.json(updated);
     } else {
@@ -83,6 +99,19 @@ export async function PUT(req: Request) {
           customSaturdays: customSaturdays || [],
           updatedBy: session.user.id,
         },
+      });
+      await audit({
+        actor: sessionActor(session),
+        action: "weekend_policy.update",
+        targetUserId: null,
+        entity: "WeekendPolicy",
+        entityId: created.id,
+        details: {
+          sundayOff: created.sundayOff,
+          saturdayRule: created.saturdayRule,
+          customSaturdays: created.customSaturdays,
+        },
+        req,
       });
       return NextResponse.json(created);
     }

@@ -1,41 +1,40 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { getUserTimeZone, hoursBetween, workLogDayWhere } from "@/lib/api-services";
+import { dateKeyInTz, dateKeyToDbDate } from "@/lib/time";
+import { parseJson, z } from "@/lib/validation";
 
-interface TimerLog {
-  type: string;
-  time: number;
-}
+const SyncSchema = z.object({
+  logs: z
+    .array(z.object({ type: z.string().max(50), time: z.number().finite().nonnegative() }))
+    .max(500),
+});
 
+/**
+ * POST /api/worklog/today/sync  { logs: TimerLog[] }
+ * Replaces one day's WorkLog rows with the sessions described by the live
+ * timer's logs. The day is the one the logs belong to (user's timezone), so a
+ * stale request replayed from the offline queue the next morning can't wipe
+ * the new day; with no logs it is "today".
+ */
 export async function POST(req: Request) {
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const userId = session.user.id;
 
-    const { logs } = (await req.json()) as { logs: TimerLog[] };
-    if (!logs || !Array.isArray(logs)) {
-      return NextResponse.json({ error: "Invalid logs" }, { status: 400 });
-    }
+    const parsed = await parseJson(req, SyncSchema);
+    if (!parsed.ok) return parsed.response;
+    const { logs } = parsed.data;
 
-    // 1. Identify today's range
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    // 2. Clear today's existing logs to overwrite
-    await prisma.workLog.deleteMany({
-      where: {
-        userId: session.user.id,
-        date: { gte: todayStart, lte: todayEnd },
-      },
-    });
-
-    // 3. Build session pairs from logs
-    // Sort ascending to process pairs
+    const tz = await getUserTimeZone(userId);
     const sorted = [...logs].sort((a, b) => a.time - b.time);
+    const dayKey = dateKeyInTz(sorted.length > 0 ? sorted[0].time : Date.now(), tz);
+
+    // Build session pairs from logs
     const sessions: { punchIn: Date; punchOut: Date | null }[] = [];
     let currentIn: Date | null = null;
 
@@ -53,29 +52,35 @@ export async function POST(req: Request) {
       sessions.push({ punchIn: currentIn, punchOut: null });
     }
 
-    // 4. Batch create new worklogs
-    if (sessions.length > 0) {
-      await prisma.$transaction(
-        sessions.map((s) => {
-          const durationHours = s.punchOut 
-            ? (s.punchOut.getTime() - s.punchIn.getTime()) / 3600000 
-            : null;
-            
-          return prisma.workLog.create({
-            data: {
-              userId: session.user.id,
-              date: todayStart,
-              punchIn: s.punchIn,
-              punchOut: s.punchOut,
-              totalHours: durationHours ? parseFloat(durationHours.toFixed(2)) : null,
-              status: s.punchOut ? "completed" : "active",
-            },
-          });
-        })
-      );
-    }
+    const dayWhere = workLogDayWhere(userId, dayKey, tz);
 
-    return NextResponse.json({ success: true, count: sessions.length });
+    const count = await prisma.$transaction(async (tx) => {
+      // Keep per-session notes across the delete/recreate (matched on punchIn).
+      const existing = await tx.workLog.findMany({
+        where: { ...dayWhere, notes: { not: null } },
+        select: { punchIn: true, notes: true },
+      });
+      const notesByPunchIn = new Map(existing.map((r) => [r.punchIn.getTime(), r.notes]));
+
+      await tx.workLog.deleteMany({ where: dayWhere });
+
+      if (sessions.length > 0) {
+        await tx.workLog.createMany({
+          data: sessions.map((s) => ({
+            userId,
+            date: dateKeyToDbDate(dayKey),
+            punchIn: s.punchIn,
+            punchOut: s.punchOut,
+            totalHours: s.punchOut ? hoursBetween(s.punchIn, s.punchOut) : null,
+            status: s.punchOut ? "completed" : "active",
+            notes: notesByPunchIn.get(s.punchIn.getTime()) ?? null,
+          })),
+        });
+      }
+      return sessions.length;
+    });
+
+    return NextResponse.json({ success: true, count });
   } catch (error) {
     console.error("[sync] error:", error);
     return NextResponse.json(

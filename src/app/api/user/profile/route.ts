@@ -1,31 +1,36 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { isValidTimeZone } from "@/lib/time";
+import { parseJson, z } from "@/lib/validation";
+import { audit, diffFields, sessionActor } from "@/lib/audit";
+
+const PROFILE_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  notificationsEnabled: true,
+  notifyOnCompletion: true,
+  notifyConstant: true,
+  notifyInterval: true,
+  timeFormat: true,
+  workHours: true,
+  workMinutes: true,
+  breakMinutes: true,
+  timezone: true,
+  useServerPolicy: true,
+} as const;
 
 export async function GET() {
   try {
     const session = await auth();
-    if (!session || !session.user?.email) {
+    if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const user = await prisma.user.findUnique({
-      where: { email: session.user.email },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        notificationsEnabled: true,
-        notifyOnCompletion: true,
-        notifyConstant: true,
-        notifyInterval: true,
-        timeFormat: true,
-        workHours: true,
-        workMinutes: true,
-        breakMinutes: true,
-        timezone: true,
-        useServerPolicy: true,
-      },
+      where: { id: session.user.id },
+      select: PROFILE_SELECT,
     });
 
     if (!user) {
@@ -42,71 +47,81 @@ export async function GET() {
   }
 }
 
+const ProfileSchema = z.object({
+  name: z.string().trim().max(100, "Name is too long").nullable().optional(),
+  notificationsEnabled: z.boolean().optional(),
+  notifyOnCompletion: z.boolean().optional(),
+  notifyConstant: z.boolean().optional(),
+  notifyInterval: z.number().int().min(5).max(480).optional(),
+  timeFormat: z.enum(["12h", "24h"]).optional(),
+  workHours: z.number().int().min(0).max(24).optional(),
+  workMinutes: z.number().int().min(0).max(59).optional(),
+  breakMinutes: z.number().int().min(0).max(1440).optional(),
+  // "" means "not set" (the settings form may send it before detection runs)
+  timezone: z
+    .string()
+    .trim()
+    .transform((v) => (v === "" ? undefined : v))
+    .refine((v) => v === undefined || isValidTimeZone(v), "Invalid timezone")
+    .optional(),
+  useServerPolicy: z.boolean().optional(),
+}).refine(
+  (d) => d.workHours === undefined || d.workHours < 24 || !d.workMinutes,
+  { message: "Work duration cannot exceed 24 hours", path: ["workMinutes"] },
+);
+
 export async function PUT(req: Request) {
   try {
     const session = await auth();
-    if (!session || !session.user?.email) {
+    if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await req.json();
-    const {
-      name,
-      notificationsEnabled,
-      notifyOnCompletion,
-      notifyConstant,
-      notifyInterval,
-      timeFormat,
-      workHours,
-      workMinutes,
-      breakMinutes,
-      timezone,
-      useServerPolicy,
-    } = body;
+    const parsed = await parseJson(req, ProfileSchema);
+    if (!parsed.ok) return parsed.response;
+    const data = parsed.data;
+
+    const before = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: PROFILE_SELECT,
+    });
 
     const updatedUser = await prisma.user.update({
-      where: { email: session.user.email },
+      where: { id: session.user.id },
       data: {
-        name: name !== undefined ? name : undefined,
-        notificationsEnabled:
-          notificationsEnabled !== undefined ? notificationsEnabled : undefined,
-        notifyOnCompletion:
-          notifyOnCompletion !== undefined ? notifyOnCompletion : undefined,
-        notifyConstant:
-          notifyConstant !== undefined ? notifyConstant : undefined,
-        notifyInterval:
-          notifyInterval !== undefined ? notifyInterval : undefined,
-        timeFormat: timeFormat !== undefined ? timeFormat : undefined,
-        workHours: workHours !== undefined ? workHours : undefined,
-        workMinutes: workMinutes !== undefined ? workMinutes : undefined,
-        breakMinutes: breakMinutes !== undefined ? breakMinutes : undefined,
-        timezone: timezone !== undefined ? timezone : undefined,
-        useServerPolicy:
-          useServerPolicy !== undefined ? useServerPolicy : undefined,
+        name: data.name,
+        notificationsEnabled: data.notificationsEnabled,
+        notifyOnCompletion: data.notifyOnCompletion,
+        notifyConstant: data.notifyConstant,
+        notifyInterval: data.notifyInterval,
+        timeFormat: data.timeFormat,
+        workHours: data.workHours,
+        workMinutes: data.workMinutes,
+        breakMinutes: data.breakMinutes,
+        timezone: data.timezone,
+        useServerPolicy: data.useServerPolicy,
       },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        notificationsEnabled: true,
-        notifyOnCompletion: true,
-        notifyConstant: true,
-        notifyInterval: true,
-        timeFormat: true,
-        workHours: true,
-        workMinutes: true,
-        breakMinutes: true,
-        timezone: true,
-        useServerPolicy: true,
-      },
+      select: PROFILE_SELECT,
     });
+
+    if (before) {
+      // id/email never change here, so only edited fields end up in the diff.
+      const changes = diffFields(before, updatedUser);
+      if (Object.keys(changes).length > 0) {
+        await audit({
+          actor: sessionActor(session),
+          action: "profile.update",
+          entity: "User",
+          entityId: session.user.id,
+          details: changes,
+          req,
+        });
+      }
+    }
 
     return NextResponse.json(updatedUser);
   } catch (error) {
     console.error("PUT Profile Error:", error);
-    return NextResponse.json(
-      { error: "Internal server error", details: error instanceof Error ? error.message : "Unknown error" },
-      { status: 500 },
-    );
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

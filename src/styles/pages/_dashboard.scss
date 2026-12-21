@@ -474,10 +474,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 0.75rem;
   color: var(--text-dim);
   padding: 4px 0;
+  flex-wrap: wrap;
 }
 
 .sync-dot {
@@ -486,6 +487,113 @@
   border-radius: 50%;
   background: var(--success);
   display: inline-block;
+  transition: background 0.3s ease;
+
+  &.syncing {
+    background: var(--warning);
+    animation: pulse 1s infinite alternate;
+  }
+}
+
+.btn-sync-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all var(--transition);
+
+  &:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-main);
+    border-color: var(--accent-primary);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+}
+
+.spinning {
+  animation: spin 1s linear infinite;
+}
+
+/* ─── Same-day Resumption Setup Card ─── */
+.setup-resume-badge {
+  background: rgba(138, 43, 226, 0.15);
+  color: var(--accent-primary);
+  border: 1px solid rgba(138, 43, 226, 0.3);
+}
+
+.setup-resume-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  background: var(--slate-bg);
+  border: 1px solid var(--card-border);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  margin-top: -4px;
+}
+
+.setup-resume-stat-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.setup-resume-stat-label {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.setup-resume-stat-val {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.setup-resume-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgba(255, 167, 38, 0.1);
+  border: 1px solid rgba(255, 167, 38, 0.25);
+  border-radius: var(--radius-md);
+  font-size: 0.8rem;
+  color: #ffa726;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.setup-reset-wrap {
+  text-align: center;
+  margin-top: 6px;
+}
+
+.setup-reset-btn {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  cursor: pointer;
+  text-decoration: underline;
+  transition: color var(--transition);
+
+  &:hover {
+    color: var(--danger);
+  }
 }
 
 /* ─── Stats Grid ─── */
@@ -1089,87 +1197,150 @@
 }
 
 /* ═══════════════════════════════════════════════
-   STALE TIMER BANNER
+   STALE TIMER (left running past midnight)
    ═══════════════════════════════════════════════ */
-.stale-timer-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
-  margin-bottom: 20px;
-  border-radius: var(--radius-md);
+.stale-timer-badge {
   background: var(--warning-bg, rgba(245, 166, 35, 0.08));
-  border: 1.5px solid var(--warning, #f5a623);
-  max-width: 1100px;
-  width: 100%;
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.stale-timer-content {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
   color: var(--warning, #f5a623);
-  flex: 1;
-  min-width: 0;
+  border-color: var(--warning, #f5a623);
 }
 
-.stale-timer-content > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
+.stale-timer-card input[type="datetime-local"] {
+  width: 100%;
 }
 
-.stale-timer-text {
+/* ═══════════════════════════════════════════════
+   SYNC STRIP / PUNCH SHORTCUT / UNDO TOAST
+   ═══════════════════════════════════════════════ */
+.dashboard-sync-strip {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 12px;
+
+  &:empty {
+    display: none;
+  }
+
+  .offline-banner {
+    margin-left: 0;
+  }
 }
 
-.stale-timer-text strong {
-  font-size: 0.9rem;
-  color: var(--text-main);
+.btn-punch-out:disabled,
+.btn-punch-in:disabled,
+.btn-start-day:disabled {
+  opacity: 0.6;
+  cursor: progress;
+  transform: none;
 }
 
-.stale-timer-text span {
-  font-size: 0.8rem;
-  color: var(--text-muted);
+.kbd-hint {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.4;
+  opacity: 0.85;
 }
 
-.btn-terminate {
+@media (hover: none) {
+  .kbd-hint {
+    display: none;
+  }
+}
+
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 1100;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  padding: 10px 18px;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
   border-radius: var(--radius-md);
-  border: none;
-  background: var(--warning, #f5a623);
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 700;
-  font-family: var(--font-heading);
-  cursor: pointer;
-  transition: all var(--transition);
-}
+  background: var(--card-bg, #1f2430);
+  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  color: var(--text-main);
+  font-size: 0.875rem;
+  overflow: hidden;
+  animation: undoToastIn 0.2s ease-out;
 
-.btn-terminate:hover {
-  opacity: 0.9;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(245, 166, 35, 0.3);
-}
-
-@media (max-width: 640px) {
-  .stale-timer-banner {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 14px;
+  &__text {
+    white-space: nowrap;
   }
 
-  .btn-terminate {
-    justify-content: center;
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--accent-subtle);
+    color: var(--accent-primary);
+    font-weight: 700;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--accent-subtle-border);
+    }
   }
+
+  &__bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: 100%;
+    background: var(--accent-primary);
+    transform-origin: left;
+    animation-name: undoToastCountdown;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+  }
+}
+
+@keyframes undoToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes undoToastCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .undo-toast {
+    animation: none;
+  }
+}
+
+.notes-status--queued {
+  color: var(--warning, #d4943a);
+}
+
+.notes-status--error {
+  color: var(--danger, #e54d4d);
 }
 
 /* ═══════════════════════════════════════════════

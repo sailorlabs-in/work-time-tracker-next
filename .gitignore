@@ -44,3 +44,10 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# Local SQLite leftovers (the app uses PostgreSQL)
+prisma/*.db
+prisma/*.db-journal
+
+# Keep the env template tracked
+!sample.env

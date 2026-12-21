@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RiNotification3Line, RiCloseLine } from "@remixicon/react";
 import { useSession } from "next-auth/react";
 import { vibeClient } from "@/lib/vibe-client";
@@ -11,38 +11,66 @@ interface AppNotification {
   message: string;
 }
 
+const TOAST_DURATION_MS = 8000;
+let toastSeq = 0;
+const nextToastId = () => `${Date.now()}-${++toastSeq}`;
+
 export default function NotificationBanner() {
   const [toasts, setToasts] = useState<AppNotification[]>([]);
   const { status } = useSession();
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const removeToast = useCallback((id: string) => {
+    const t = timers.current.get(id);
+    if (t) clearTimeout(t);
+    timers.current.delete(id);
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (message: string) => {
+      const id = nextToastId();
+      setToasts((prev) => [...prev.slice(-4), { id, message }]);
+      timers.current.set(
+        id,
+        setTimeout(() => removeToast(id), TOAST_DURATION_MS),
+      );
+    },
+    [removeToast],
+  );
+
+  // Pause auto-dismiss while the pointer is over a toast.
+  const pauseToast = (id: string) => {
+    const t = timers.current.get(id);
+    if (t) clearTimeout(t);
+  };
+  const resumeToast = (id: string) => {
+    timers.current.set(id, setTimeout(() => removeToast(id), TOAST_DURATION_MS / 2));
+  };
+
+  useEffect(() => {
+    const map = timers.current;
+    return () => map.forEach((t) => clearTimeout(t));
+  }, []);
 
   useEffect(() => {
     const handleLocalToast = (e: Event) => {
       const customEvent = e as CustomEvent<{ message: string }>;
-      const newToast: AppNotification = {
-        id: Date.now().toString(),
-        message: customEvent.detail.message || "Action completed successfully!",
-      };
-      setToasts((prev) => [...prev, newToast]);
+      pushToast(customEvent.detail?.message || "Action completed successfully!");
     };
 
     window.addEventListener("show-toast", handleLocalToast);
     return () => {
       window.removeEventListener("show-toast", handleLocalToast);
     };
-  }, []);
+  }, [pushToast]);
 
   useEffect(() => {
     if (status !== "authenticated") return;
 
     if (vibeClient) {
       vibeClient.onMessage((payload) => {
-        // Format payload to match our AppNotification type
-        const newToast: AppNotification = {
-          id: Date.now().toString(),
-          message: payload.body || payload.title,
-        };
-        
-        setToasts((prev) => [...prev, newToast]);
+        pushToast(payload.body || payload.title);
 
         // Trigger desktop notifications if permitted, and page is not in view
         if (
@@ -56,24 +84,19 @@ export default function NotificationBanner() {
         }
       });
 
-      vibeClient.onBackgroundMessage((payload) => {
-        // Handle when user clicks a background notification and it opens/focuses the app
-        console.log("Background Notification Clicked:", payload);
-      });
     }
-  }, [status]);
-
-  const removeToast = (id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  };
+  }, [status, pushToast]);
 
   if (status !== "authenticated") return null;
 
   return (
     <>
-      {/* Stackable Toasts for ONE_TIME notifications (bottom right) */}
-      {toasts.length > 0 && (
-        <div
+      {/* Stackable toasts (bottom right). The live region stays mounted so
+          screen readers announce new toasts. */}
+      <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
           style={{
             position: "fixed",
             bottom: "20px",
@@ -88,6 +111,8 @@ export default function NotificationBanner() {
             <div
               key={toast.id}
               className="glass-card animate-in"
+              onMouseEnter={() => pauseToast(toast.id)}
+              onMouseLeave={() => resumeToast(toast.id)}
               style={{
                 padding: "16px",
                 minWidth: "300px",
@@ -134,6 +159,8 @@ export default function NotificationBanner() {
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Dismiss notification"
                 onClick={() => removeToast(toast.id)}
                 style={{
                   background: "transparent",
@@ -149,8 +176,7 @@ export default function NotificationBanner() {
               </button>
             </div>
           ))}
-        </div>
-      )}
+      </div>
     </>
   );
 }

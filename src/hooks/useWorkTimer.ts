@@ -1,932 +1,736 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import * as offlineQueue from "@/lib/offlineQueue";
+import { localDateKey, MS_PER_HOUR, MS_PER_MINUTE } from "@/lib/time";
+import type { TimerStatus, TimerLog, CustomNotification, TimerState } from "@/types/timer";
+import {
+  DEFAULT_TIMER_STATE,
+  LOG_IN,
+  LOG_OUT,
+  LOG_START,
+  applyBreak,
+  applySessionDelete,
+  applySessionEdit,
+  deriveStateFromLogs,
+  getStaleInfo,
+  mergeNotificationFlags,
+  rebuildFromLogs,
+  reconcile,
+  sanitizeTimerState,
+  validateNewBreak,
+  validateSessionEdit,
+  validateStaleEnd,
+  type ActionResult,
+} from "@/hooks/timerLogic";
+import { serverNow, useTodayKey } from "@/hooks/useNow";
 
-const MS_PER_HOUR = 3600000;
-const MS_PER_MINUTE = 60000;
-const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+export type { TimerStatus, TimerLog, CustomNotification, TimerState };
+export { buildSessionRows, computeTotals } from "@/hooks/timerLogic";
+export type { SessionRow, StaleTimerInfo, ActionResult, TimerTotals } from "@/hooks/timerLogic";
 
-export type TimerStatus = "idle" | "working" | "break" | "completed";
+const STORAGE_KEY = "wtt_state_next";
+const CHANNEL_NAME = "wtt-sync";
+const HANDSHAKE_INTERVAL_MS = 30_000;
+const HANDSHAKE_DEBOUNCE_MS = 250;
+const PUNCH_DEBOUNCE_MS = 1500;
 
-export interface TimerLog {
-  type: string;
-  time: number;
-}
+type NotificationType = CustomNotification["type"];
 
-export interface CustomNotification {
-  id: string;
-  type: "time" | "complete" | "overtime" | "punch_out";
-  value: string;
-  title?: string;
-  hasFired: boolean;
-}
+type ChannelMessage =
+  | { type: "state"; state: TimerState; lastUpdated: number; userId: string | null }
+  | { type: "signed-out" }
+  | { type: "worklog-changed" };
 
-export interface TimerState {
-  isActive: boolean;
-  startTime: number | null;
-  targetWorkMs: number;
-  targetBreakMs: number;
-  accumulatedWorkMs: number;
-  accumulatedBreakMs: number;
-  lastStatusChange: number | null;
-  status: TimerStatus;
-  logs: TimerLog[];
-  hasFiredOtNotification?: boolean;
-  lastNotifiedInterval?: number;
-  lastUpdated?: number;
-  customNotifications?: CustomNotification[];
-}
+// ── Local persistence (owner-tagged) ────────────────────────────────────────
 
-const defaultState: TimerState = {
-  isActive: false,
-  startTime: null,
-  targetWorkMs: 0,
-  targetBreakMs: 0,
-  accumulatedWorkMs: 0,
-  accumulatedBreakMs: 0,
-  lastStatusChange: null,
-  status: "idle",
-  logs: [],
-  hasFiredOtNotification: false,
-  lastNotifiedInterval: 0,
-  lastUpdated: 0,
-  customNotifications: [],
-};
-
-export function formatTime(ms: number): string {
-  const absMs = Math.abs(ms);
-  const totalSeconds = Math.floor(absMs / 1000);
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-export function formatShortTime(ms: number): string {
-  const totalMinutes = Math.floor(Math.abs(ms) / 60000);
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${h}h ${m}m`;
-}
-
-// ── Session Builder ──────────────────────────────────────────────────────────
-
-export interface SessionRow {
-  punchIn: number;
-  punchOut: number | null;
-  inLogIndex: number;
-  outLogIndex: number | null;
-}
-
-export function buildSessionRows(logs: TimerLog[], status: TimerStatus): SessionRow[] {
-  const sortedWithIndex = logs
-    .map((log, index) => ({ ...log, originalIndex: index }))
-    .sort((a, b) => a.time - b.time);
-
-  const rows: SessionRow[] = [];
-  let currentIn: { time: number; originalIndex: number } | null = null;
-
-  for (const log of sortedWithIndex) {
-    if (log.type === "Start" || log.type === "Punch In (Work)") {
-      currentIn = { time: log.time, originalIndex: log.originalIndex };
-    } else if (log.type === "Punch Out (Break)" && currentIn !== null) {
-      rows.push({
-        punchIn: currentIn.time,
-        punchOut: log.time,
-        inLogIndex: currentIn.originalIndex,
-        outLogIndex: log.originalIndex,
-      });
-      currentIn = null;
+function readLocalState(userId: string | null): TimerState | null {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ownerId?: string } | null;
+    if (!parsed || parsed.ownerId !== userId) {
+      // Another user's (or an untagged legacy) state — never adopt it.
+      localStorage.removeItem(STORAGE_KEY);
+      return null;
     }
+    return sanitizeTimerState(parsed);
+  } catch {
+    return null;
   }
-
-  if (status === "working" && currentIn !== null) {
-    rows.push({
-      punchIn: currentIn.time,
-      punchOut: null,
-      inLogIndex: currentIn.originalIndex,
-      outLogIndex: null,
-    });
-  }
-
-  return rows;
 }
 
-// ── Offline-aware backend helpers ─────────────────────────────────────────────
+function writeLocalState(state: TimerState, userId: string | null) {
+  if (!userId) return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, ownerId: userId }));
+  } catch {
+    // storage full / unavailable
+  }
+}
 
-async function sendLogToBackend(
-  type: "punch-in" | "punch-out",
-  time: string,
-  totalHours?: string,
-  getNow?: () => number,
-) {
-  const nowFn = getNow || Date.now;
-  const body = {
+// ── Network helpers ─────────────────────────────────────────────────────────
+
+interface SendResult {
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown> | null;
+  queued: boolean;
+}
+
+async function sendJson(
+  url: string,
+  method: string,
+  body?: object,
+  { queueOnFailure = true, keepalive = false }: { queueOnFailure?: boolean; keepalive?: boolean } = {},
+): Promise<SendResult> {
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      keepalive,
+    });
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (res.ok) return { ok: true, status: res.status, data, queued: false };
+    if (queueOnFailure && offlineQueue.isRetryableStatus(res.status)) {
+      offlineQueue.enqueue(url, method, body);
+      return { ok: false, status: res.status, data, queued: true };
+    }
+    return { ok: false, status: res.status, data, queued: false };
+  } catch {
+    if (queueOnFailure) offlineQueue.enqueue(url, method, body);
+    return { ok: false, status: 0, data: null, queued: queueOnFailure };
+  }
+}
+
+function sendPunch(type: "punch-in" | "punch-out", timeMs: number) {
+  // The server derives the day (user timezone) and the duration itself;
+  // `date` is advisory only.
+  return sendJson("/api/worklog", "POST", {
     type,
-    time,
-    date: new Date(nowFn()).toISOString().split("T")[0],
-    totalHours,
-  };
+    time: new Date(timeMs).toISOString(),
+    date: localDateKey(timeMs),
+  });
+}
+
+function syncTodayLogs(logs: TimerLog[], keepalive = false) {
+  return sendJson("/api/worklog/today/sync", "POST", { logs }, { keepalive });
+}
+
+async function fetchServerState(): Promise<{ ok: boolean; status: number; state: TimerState | null }> {
   try {
-    const res = await fetch("/api/worklog", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      throw new Error(`Server error: ${res.status}`);
-    }
+    const res = await fetch("/api/timer-sync", { cache: "no-store" });
+    if (!res.ok) return { ok: false, status: res.status, state: null };
+    return { ok: true, status: res.status, state: sanitizeTimerState(await res.json()) };
   } catch {
-    // Offline — queue for later
-    offlineQueue.enqueue("/api/worklog", "POST", body);
+    return { ok: false, status: 0, state: null };
   }
 }
 
-async function syncTimerStateToBackend(state: TimerState) {
-  try {
-    const res = await fetch("/api/timer-sync", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(state),
-    });
-    if (!res.ok) {
-      throw new Error(`Server error: ${res.status}`);
-    }
-  } catch {
-    // Offline — queue (deduped: only keeps the latest timer-sync)
-    offlineQueue.enqueue("/api/timer-sync", "POST", state as unknown as object);
-  }
+const isTimerQueueItem = (i: offlineQueue.OfflineQueueItem) =>
+  i.url.includes("/api/worklog") || i.url.includes("/api/timer-sync");
+
+// ── Hook ─────────────────────────────────────────────────────────────────────
+
+export interface UseWorkTimerOptions {
+  /** State rendered on the server (SSR). Used for the first render. */
+  initialState?: TimerState | null;
+  /** Signed-in user; scopes localStorage, the offline queue and tab sync. */
+  userId?: string | null;
+  /** Re-measures the server clock offset (from useServerTime). */
+  resyncServerTime?: (force?: boolean) => Promise<void>;
 }
 
-async function loadTimerStateFromBackend(): Promise<TimerState | null> {
-  try {
-    const res = await fetch("/api/timer-sync");
-    if (res.ok) {
-      const data = await res.json();
-      if (data) {
-        return {
-          isActive: data.isActive || false,
-          startTime: data.startTime,
-          targetWorkMs: data.targetWorkMs || 0,
-          targetBreakMs: data.targetBreakMs || 0,
-          accumulatedWorkMs: data.accumulatedWorkMs || 0,
-          accumulatedBreakMs: data.accumulatedBreakMs || 0,
-          lastStatusChange: data.lastStatusChange,
-          status: (data.status as TimerStatus) || "idle",
-          logs: Array.isArray(data.logs) ? data.logs : [],
-          hasFiredOtNotification: data.hasFiredOtNotification || false,
-          lastNotifiedInterval: data.lastNotifiedInterval || 0,
-          lastUpdated: data.lastUpdated || 0,
-          customNotifications: Array.isArray(data.customNotifications) ? data.customNotifications : [],
-        };
-      }
-    }
-  } catch {
-    console.error("Failed to load timer state from backend (offline?)");
-  }
-  return null;
-}
+export function useWorkTimer({ initialState = null, userId = null, resyncServerTime }: UseWorkTimerOptions = {}) {
+  const [state, setState] = useState<TimerState>(() => sanitizeTimerState(initialState) ?? DEFAULT_TIMER_STATE);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
+  const [lastSynced, setLastSynced] = useState<number | null>(null);
+  const [isPunching, setIsPunching] = useState(false);
+  const todayKey = useTodayKey();
 
-async function clearTimerStateFromBackend() {
-  try {
-    const res = await fetch("/api/timer-sync", { method: "DELETE" });
-    if (!res.ok) {
-      throw new Error(`Server error: ${res.status}`);
-    }
-  } catch {
-    offlineQueue.enqueue("/api/timer-sync", "DELETE");
-  }
-}
-
-// ── Hook ──────────────────────────────────────────────────────────────────────
-
-export function useWorkTimer(
-  initialState: TimerState | null = null,
-  userProfile: {
-    notificationsEnabled?: boolean;
-    notifyOnCompletion?: boolean;
-    notifyConstant?: boolean;
-    notifyInterval?: number;
-  } | null = null,
-  getServerNow?: () => number,
-) {
-  // Use server time if provided, otherwise fall back to Date.now
-  const getNow = getServerNow || Date.now;
-
-  const [state, setState] = useState<TimerState>(initialState || defaultState);
-  const [currentTime, setCurrentTime] = useState(() => getNow());
-  const [lastSynced, setLastSynced] = useState<Date | null>(null);
-  const [isLoaded, setIsLoaded] = useState(!!initialState);
-  const intervalRef = useRef<NodeJS.Timeout | null>(null);
-  const syncIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  // stateRef is the source of truth for actions; it is updated synchronously
+  // in commit() so back-to-back actions always see the latest state.
   const stateRef = useRef(state);
+  const userIdRef = useRef(userId);
+  const resyncRef = useRef(resyncServerTime);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const punchBusyRef = useRef(false);
+  const lastPunchAtRef = useRef(0);
+  const handshakeRunRef = useRef<Promise<void> | null>(null);
+  const handshakeAgainRef = useRef(false);
+  const handshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
+    userIdRef.current = userId;
+    resyncRef.current = resyncServerTime;
+    offlineQueue.setQueueUser(userId);
+  }, [userId, resyncServerTime]);
 
-  // Load state: try backend first, then localStorage fallback, using versioning comparison
-  useEffect(() => {
-    if (initialState) return;
-    async function loadState() {
-      const backendState = await loadTimerStateFromBackend();
-      let localState: TimerState | null = null;
-
-      const saved = localStorage.getItem("wtt_state_next");
-      if (saved) {
-        try {
-          localState = JSON.parse(saved);
-        } catch {
-          // Invalid state
-        }
+  const commit = useCallback((next: TimerState, { broadcast = true }: { broadcast?: boolean } = {}) => {
+    stateRef.current = next;
+    setState(next);
+    writeLocalState(next, userIdRef.current);
+    if (broadcast) {
+      const msg: ChannelMessage = {
+        type: "state",
+        state: next,
+        lastUpdated: next.lastUpdated ?? 0,
+        userId: userIdRef.current,
+      };
+      try {
+        channelRef.current?.postMessage(msg);
+      } catch {
+        // channel closed
       }
-
-      if (backendState && localState) {
-        const backendUpdated = backendState.lastUpdated || 0;
-        const localUpdated = localState.lastUpdated || 0;
-
-        if (backendUpdated > localUpdated) {
-          // Server has newer data
-          setState(backendState);
-          localStorage.setItem("wtt_state_next", JSON.stringify(backendState));
-        } else if (localUpdated > backendUpdated) {
-          // Local has newer data
-          setState(localState);
-          syncTimerStateToBackend(localState);
-        } else {
-          // Equal or fallback
-          setState(backendState);
-        }
-      } else if (backendState) {
-        setState(backendState);
-        localStorage.setItem("wtt_state_next", JSON.stringify(backendState));
-      } else if (localState) {
-        setState(localState);
-        syncTimerStateToBackend(localState);
-      } else {
-        setState(defaultState);
-      }
-      setIsLoaded(true);
-    }
-    loadState();
-  }, [initialState]);
-
-  // Flush any pending offline queue on mount (handles close-while-offline scenario)
-  useEffect(() => {
-    if (typeof navigator !== "undefined" && navigator.onLine) {
-      offlineQueue.flush().catch(() => {
-        // Silently ignore — will retry on next reconnect
-      });
     }
   }, []);
 
-
-
-  // Auto-sync every 5 minutes to PostgreSQL
-  useEffect(() => {
-    if (state.isActive) {
-      syncTimerStateToBackend(stateRef.current);
-      setLastSynced(new Date(getNow()));
-
-      syncIntervalRef.current = setInterval(() => {
-        syncTimerStateToBackend(stateRef.current);
-        setLastSynced(new Date(getNow()));
-      }, SYNC_INTERVAL_MS);
-    }
-
-    return () => {
-      if (syncIntervalRef.current) clearInterval(syncIntervalRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.isActive, state.status, state.accumulatedWorkMs, state.accumulatedBreakMs]);
-
-  // Computed values
-  const now = currentTime;
-  let currentSessionWork = 0;
-  let currentSessionBreak = 0;
-
-  if (state.status === "working" && state.lastStatusChange) {
-    currentSessionWork = now - state.lastStatusChange;
-  } else if (state.status === "break" && state.lastStatusChange) {
-    currentSessionBreak = now - state.lastStatusChange;
-  }
-
-  const totalWork = state.accumulatedWorkMs + currentSessionWork;
-  const totalBreak = state.accumulatedBreakMs + currentSessionBreak;
-  const remainingWork = state.targetWorkMs - totalWork;
-  const remainingBreak = state.targetBreakMs - totalBreak;
-  const isOvertime = remainingWork <= 0;
-
-  const startDay = useCallback(
-    (
-      workHours: number,
-      workMinutes: number,
-      breakMinutes: number,
-      entryTimeStr: string,
-    ) => {
-      const totalWorkHours = workHours + workMinutes / 60;
-      const nowMs = getNow();
-
-      const [h, m] = entryTimeStr.split(":").map(Number);
-      const entryDate = new Date(nowMs);
-      entryDate.setHours(h, m, 0, 0);
-
-      const currentDate = new Date(nowMs);
-      if (h === currentDate.getHours() && m === currentDate.getMinutes()) {
-        entryDate.setTime(nowMs);
+  /** Adopt `incoming` if it is newer; otherwise only merge its notification flags. */
+  const adoptIfNewer = useCallback(
+    (incoming: TimerState, opts?: { broadcast?: boolean }) => {
+      const current = stateRef.current;
+      if ((incoming.lastUpdated ?? 0) > (current.lastUpdated ?? 0)) {
+        commit(mergeNotificationFlags(incoming, current), opts);
+        return true;
       }
-
-      const newState: TimerState = {
-        isActive: true,
-        startTime: entryDate.getTime(),
-        targetWorkMs: totalWorkHours * MS_PER_HOUR,
-        targetBreakMs: breakMinutes * MS_PER_MINUTE,
-        accumulatedWorkMs: 0,
-        accumulatedBreakMs: 0,
-        lastStatusChange: entryDate.getTime(),
-        status: "working",
-        logs: [{ type: "Start", time: entryDate.getTime() }],
-        hasFiredOtNotification: false,
-        lastNotifiedInterval: 0,
-        lastUpdated: getNow(),
-        customNotifications: [],
-      };
-
-      setState(newState);
-      sendLogToBackend("punch-in", entryDate.toISOString(), undefined, getNow);
-      syncTimerStateToBackend(newState);
-      setLastSynced(new Date(getNow()));
+      const merged = mergeNotificationFlags(current, incoming);
+      if (merged !== current) commit(merged, opts);
+      return false;
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getNow],
+    [commit],
   );
 
-  const punchToggle = useCallback((manualTimeMs?: number) => {
-    const nowMs = getNow();
-    const punchTime = manualTimeMs || nowMs;
-
-    if (punchTime > nowMs) {
-      return { success: false, error: "Cannot punch in the future." };
-    }
-
-    const prevState = stateRef.current;
-    if (prevState.lastStatusChange && punchTime <= prevState.lastStatusChange) {
-      return {
-        success: false,
-        error: "New punch time must be after the last action.",
-      };
-    }
-
-    setState((prev) => {
-      let newState: TimerState;
-      const effectiveNow = punchTime;
-
-      if (prev.status === "working") {
-        const sessionDuration =
-          effectiveNow - (prev.lastStatusChange || effectiveNow);
-        const newAccWork = prev.accumulatedWorkMs + sessionDuration;
-
-        sendLogToBackend(
-          "punch-out",
-          new Date(effectiveNow).toISOString(),
-          formatShortTime(newAccWork),
-          getNow,
-        );
-
-        newState = {
-          ...prev,
-          accumulatedWorkMs: newAccWork,
-          status: "break" as TimerStatus,
-          lastStatusChange: effectiveNow,
-          logs: [
-            { type: "Punch Out (Break)", time: effectiveNow },
-            ...prev.logs,
-          ].slice(0, 50),
-          lastUpdated: getNow(),
-        };
-      } else if (prev.status === "break") {
-        const sessionDuration =
-          effectiveNow - (prev.lastStatusChange || effectiveNow);
-        const newAccBreak = prev.accumulatedBreakMs + sessionDuration;
-
-        sendLogToBackend("punch-in", new Date(effectiveNow).toISOString(), undefined, getNow);
-
-        newState = {
-          ...prev,
-          accumulatedBreakMs: newAccBreak,
-          status: "working" as TimerStatus,
-          lastStatusChange: effectiveNow,
-          logs: [
-            { type: "Punch In (Work)", time: effectiveNow },
-            ...prev.logs,
-          ].slice(0, 50),
-          lastUpdated: getNow(),
-        };
-      } else {
-        return prev;
-      }
-
-      syncTimerStateToBackend(newState);
-      setLastSynced(new Date(getNow()));
-      return newState;
-    });
-
-    return { success: true };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [getNow]);
-
-  const resetDay = useCallback(async () => {
-    const prev = stateRef.current;
-    const nowMs = getNow();
-
-    // If the timer is active, punch out the current session first so the DB record is closed
-    if (prev.isActive && (prev.status === "working" || prev.status === "break")) {
-      // If on break, first close the break period, then punch out the work session
-      if (prev.status === "break" && prev.lastStatusChange) {
-        // Accumulate the break time that was in progress
-        const breakDuration = nowMs - prev.lastStatusChange;
-        const totalBreakMs = prev.accumulatedBreakMs + breakDuration;
-        // The work session was already paused, so just close with accumulated work
-        await sendLogToBackend(
-          "punch-out",
-          new Date(nowMs).toISOString(),
-          formatShortTime(prev.accumulatedWorkMs),
-          getNow,
-        );
-      } else if (prev.status === "working" && prev.lastStatusChange) {
-        const totalWorkMs = prev.accumulatedWorkMs + (nowMs - prev.lastStatusChange);
-        await sendLogToBackend(
-          "punch-out",
-          new Date(nowMs).toISOString(),
-          formatShortTime(totalWorkMs),
-          getNow,
-        );
-      }
-    }
-
-    localStorage.removeItem("wtt_state_next");
-    offlineQueue.clearQueue(); // discard any pending offline actions for old session
-    setState(defaultState);
-    await clearTimerStateFromBackend();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [getNow]);
-
-  const clearToday = useCallback(async () => {
-    // Always reset local state immediately (offline-safe)
-    localStorage.removeItem("wtt_state_next");
-    setState(defaultState);
-
+  const notifyWorklogChanged = useCallback(() => {
     try {
-      const res = await fetch("/api/worklog/today", { method: "DELETE" });
-      if (res.ok) {
-        return { success: true };
-      }
-      // Server responded but with an error
-      const data = await res.json().catch(() => ({}));
-      // Even on error, local state is already cleared — queue the DELETE
-      offlineQueue.enqueue("/api/worklog/today", "DELETE");
-      return {
-        success: false,
-        error: data.error || "Failed to clear today's data on server.",
-      };
+      channelRef.current?.postMessage({ type: "worklog-changed" } satisfies ChannelMessage);
     } catch {
-      // Offline — queue the DELETE for when connectivity returns
-      offlineQueue.enqueue("/api/worklog/today", "DELETE");
-      return { success: true }; // Local clear succeeded
+      // channel closed
     }
   }, []);
 
-  const addHistoricalBreak = useCallback(
-    (
-      punchOutMs: number,
-      punchInMs: number,
-    ): { success: boolean; error?: string } => {
-      const nowMs = getNow();
-
-      if (punchOutMs >= punchInMs) {
-        return {
-          success: false,
-          error: "Punch-In time must be after Punch-Out time.",
-        };
-      }
-      if (punchOutMs >= nowMs) {
-        return {
-          success: false,
-          error: "Punch-Out time cannot be in the future.",
-        };
-      }
-      if (punchInMs > nowMs) {
-        return {
-          success: false,
-          error: "Punch-In time cannot be in the future.",
-        };
-      }
-
-      const breakDuration = punchInMs - punchOutMs;
-      const prevVal = stateRef.current;
-      const newLogs = [
-        { type: "Punch Out (Break)", time: punchOutMs },
-        { type: "Punch In (Work)", time: punchInMs },
-        ...prevVal.logs,
-      ]
-        .sort((a, b) => b.time - a.time)
-        .slice(0, 50);
-
-      setState((prev) => {
-        const lastChange = prev.lastStatusChange ?? prev.startTime ?? 0;
-        const isWorking = prev.status === "working";
-
-        let committedDeduction = breakDuration;
-        let liveDeduction = 0;
-
-        if (isWorking && punchInMs > lastChange) {
-          const overlapStart = Math.max(punchOutMs, lastChange);
-          liveDeduction = punchInMs - overlapStart;
-          committedDeduction = breakDuration - liveDeduction;
+  /** Push a state snapshot to the server; adopt the server's if it is newer. */
+  const pushState = useCallback(
+    async (next: TimerState, { keepalive = false }: { keepalive?: boolean } = {}) => {
+      const res = await sendJson("/api/timer-sync", "POST", next, { keepalive });
+      if (res.ok) {
+        setLastSynced(serverNow());
+        if (res.data?.conflict) {
+          const serverState = sanitizeTimerState(res.data.serverState);
+          if (serverState) adoptIfNewer(serverState);
+          return "conflict" as const;
         }
-
-        const newAccWork = Math.max(
-          0,
-          prev.accumulatedWorkMs - committedDeduction,
-        );
-        const newAccBreak = prev.accumulatedBreakMs + breakDuration;
-
-        const newLastStatusChange =
-          isWorking && liveDeduction > 0
-            ? lastChange + liveDeduction
-            : prev.lastStatusChange;
-
-        const newState: TimerState = {
-          ...prev,
-          accumulatedWorkMs: newAccWork,
-          accumulatedBreakMs: newAccBreak,
-          lastStatusChange: newLastStatusChange,
-          logs: newLogs,
-          lastUpdated: getNow(),
-        };
-
-        syncTimerStateToBackend(newState);
-        return newState;
-      });
-
-      // Fire-and-forget today/sync DB sync (enqueue on failure)
-      const syncBody = { logs: newLogs };
-      fetch("/api/worklog/today/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(syncBody),
-      })
-        .then((res) => {
-          if (!res.ok) {
-            offlineQueue.enqueue("/api/worklog/today/sync", "POST", syncBody);
-          }
-        })
-        .catch(() => {
-          offlineQueue.enqueue("/api/worklog/today/sync", "POST", syncBody);
-        });
-
-      setLastSynced(new Date(getNow()));
-      return { success: true };
+        // The server may merge fired-notification flags and bump lastUpdated;
+        // adopt its resolved state when it is newer than ours.
+        const resolved = sanitizeTimerState(res.data?.timerState);
+        if (resolved) adoptIfNewer(resolved);
+        return "pushed" as const;
+      }
+      return res.queued ? ("queued" as const) : ("failed" as const);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getNow],
+    [adoptIfNewer],
   );
-  // Save state to localStorage on change and check if stale (date changed)
-  useEffect(() => {
-    if (state.isActive) {
-      localStorage.setItem("wtt_state_next", JSON.stringify(state));
 
-      if (state.startTime) {
-        const startDate = new Date(state.startTime);
-        const today = new Date(getNow());
-        const isStale =
-          startDate.getFullYear() !== today.getFullYear() ||
-          startDate.getMonth() !== today.getMonth() ||
-          startDate.getDate() !== today.getDate();
+  // ── Handshake (single-flight, debounced) ──────────────────────────────────
 
-        if (isStale) {
-          resetDay();
-        }
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, resetDay, getNow]);
-
-  // Timer interval (tick every second + overtime notification + date change auto-reset check)
-  useEffect(() => {
-    if (state.isActive) {
-      intervalRef.current = setInterval(() => {
-        const nowMs = getNow();
-        setCurrentTime(nowMs);
-
-        // Check if date changed (timer is stale)
-        const startDate = state.startTime ? new Date(state.startTime) : null;
-        const today = new Date(nowMs);
-        const isStale = startDate && (
-          startDate.getFullYear() !== today.getFullYear() ||
-          startDate.getMonth() !== today.getMonth() ||
-          startDate.getDate() !== today.getDate()
-        );
-
-        if (isStale) {
-          resetDay();
+  const handshakeOnce = useCallback(
+    async (manual: boolean) => {
+      setIsSyncing(true);
+      if (manual) setSyncStatusText("Syncing...");
+      try {
+        await resyncRef.current?.(manual).catch(() => {});
+        const server = await fetchServerState();
+        if (!server.ok) {
+          setSyncStatusText(
+            server.status === 401
+              ? "Session expired · sign in again to sync"
+              : "Offline · changes are kept on this device",
+          );
           return;
         }
-
-        const currentWork =
-          state.status === "working" && state.lastStatusChange
-            ? nowMs - state.lastStatusChange
-            : 0;
-        const totalWorkNow = state.accumulatedWorkMs + currentWork;
-
-        // 1. Track completion state (cron handles the actual push notification)
-        if (
-          state.status === "working" &&
-          !state.hasFiredOtNotification &&
-          state.targetWorkMs > 0 &&
-          totalWorkNow >= state.targetWorkMs
-        ) {
-          setState((prev) => ({ ...prev, hasFiredOtNotification: true }));
+        const local = stateRef.current;
+        const decision = reconcile(local, server.state);
+        if (decision.kind === "adopt") {
+          commit(decision.state);
+          setSyncStatusText("Synced (server state adopted)");
+        } else if (decision.kind === "push") {
+          if (decision.state !== local) commit(decision.state);
+          const r = await pushState(decision.state);
+          setSyncStatusText(
+            r === "conflict" ? "Synced (resolved with server)" : r === "pushed" ? "Synced (local pushed)" : "Sync pending",
+          );
+        } else {
+          if (decision.state !== local) commit(decision.state);
+          setSyncStatusText("In sync");
         }
-
-        // 2. Track interval state (cron handles the actual push notification)
-        const notifyIntervalMins = userProfile ? userProfile.notifyInterval ?? 30 : 30;
-        const intervalMs = notifyIntervalMins * 60 * 1000;
-
-        if (
-          state.status === "working" &&
-          state.targetWorkMs > 0 &&
-          totalWorkNow < state.targetWorkMs // Only until time completes
-        ) {
-          const currentMultiple = Math.floor(totalWorkNow / intervalMs);
-          const lastNotified = state.lastNotifiedInterval || 0;
-
-          if (currentMultiple > lastNotified) {
-            // Update local state so DB sync keeps the cron up-to-date
-            setState((prev) => ({ ...prev, lastNotifiedInterval: currentMultiple }));
-          }
-        }
-      }, 1000);
-    }
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [
-    state.isActive,
-    state.startTime,
-    state.status,
-    state.lastStatusChange,
-    state.accumulatedWorkMs,
-    state.targetWorkMs,
-    state.hasFiredOtNotification,
-    state.lastNotifiedInterval,
-    userProfile,
-    resetDay,
-    getNow,
-  ]);
-
-  // Stale timer detection: timer started on a different calendar day
-  const isStaleTimer = (() => {
-    if (!state.isActive || !state.startTime) return false;
-    const startDate = new Date(state.startTime);
-    const today = new Date(getNow());
-    return (
-      startDate.getFullYear() !== today.getFullYear() ||
-      startDate.getMonth() !== today.getMonth() ||
-      startDate.getDate() !== today.getDate()
-    );
-  })();
-
-  const terminatePreviousTimer = useCallback(
-    async (endTimeMs: number): Promise<{ success: boolean; error?: string }> => {
-      try {
-        const res = await fetch("/api/worklog/terminate-previous", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ endTime: new Date(endTimeMs).toISOString() }),
-        });
-        if (!res.ok) {
-          const data = await res.json();
-          return {
-            success: false,
-            error: data.error || "Failed to terminate previous timer.",
-          };
-        }
-        // Clear local state
-        localStorage.removeItem("wtt_state_next");
-        setState(defaultState);
-        await clearTimerStateFromBackend();
-        return { success: true };
+        setLastSynced(serverNow());
       } catch (err) {
-        console.error("terminatePreviousTimer error:", err);
-        return { success: false, error: "Network error." };
+        console.error("Handshake sync error:", err);
+        setSyncStatusText("Sync error");
+      } finally {
+        setIsSyncing(false);
       }
+    },
+    [commit, pushState],
+  );
+
+  const syncHandshake = useCallback(
+    (manual = false): Promise<void> => {
+      if (handshakeRunRef.current) {
+        // Something changed while a handshake was running — run once more after it.
+        handshakeAgainRef.current = true;
+        return handshakeRunRef.current;
+      }
+      const run = (async () => {
+        try {
+          let first = true;
+          do {
+            handshakeAgainRef.current = false;
+            await handshakeOnce(first && manual);
+            first = false;
+          } while (handshakeAgainRef.current);
+        } finally {
+          handshakeRunRef.current = null;
+        }
+      })();
+      handshakeRunRef.current = run;
+      return run;
+    },
+    [handshakeOnce],
+  );
+
+  /** Coalesces focus + visibilitychange + broadcast triggers into one handshake. */
+  const requestHandshake = useCallback(() => {
+    if (handshakeTimerRef.current) clearTimeout(handshakeTimerRef.current);
+    handshakeTimerRef.current = setTimeout(() => {
+      handshakeTimerRef.current = null;
+      void syncHandshake(false);
+    }, HANDSHAKE_DEBOUNCE_MS);
+  }, [syncHandshake]);
+
+  useEffect(
+    () => () => {
+      if (handshakeTimerRef.current) clearTimeout(handshakeTimerRef.current);
     },
     [],
   );
 
+  // ── Initial load: SSR state vs localStorage vs server ─────────────────────
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let server = sanitizeTimerState(initialState);
+      if (!server) {
+        // SSR had nothing (no row, or DB unreachable) — ask once more.
+        const r = await fetchServerState();
+        server = r.state;
+      } else {
+        await Promise.resolve();
+      }
+      if (cancelled) return;
+
+      const local = readLocalState(userId);
+      if (local) {
+        const decision = reconcile(local, server);
+        commit(decision.state, { broadcast: false });
+        if (decision.kind === "push") void pushState(decision.state);
+      } else if (server) {
+        commit(mergeNotificationFlags(server, stateRef.current), { broadcast: false });
+      }
+      setIsLoaded(true);
+      setLastSynced(serverNow());
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialState, userId, commit, pushState]);
+
+  // ── Offline queue, focus/visibility/online, periodic handshake ────────────
+
+  useEffect(() => {
+    const offResync = offlineQueue.onResyncNeeded(requestHandshake);
+    if (navigator.onLine) void offlineQueue.flush();
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === "visible") requestHandshake();
+    };
+    const onOnline = () => {
+      void offlineQueue.flush().finally(requestHandshake);
+    };
+
+    window.addEventListener("focus", onVisibleOrFocus);
+    document.addEventListener("visibilitychange", onVisibleOrFocus);
+    window.addEventListener("online", onOnline);
+    return () => {
+      offResync();
+      window.removeEventListener("focus", onVisibleOrFocus);
+      document.removeEventListener("visibilitychange", onVisibleOrFocus);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [requestHandshake]);
+
+  useEffect(() => {
+    if (!state.isActive) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") void syncHandshake(false);
+    }, HANDSHAKE_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [state.isActive, syncHandshake]);
+
+  // ── Multi-tab sync ────────────────────────────────────────────────────────
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(CHANNEL_NAME);
+    channelRef.current = channel;
+    channel.onmessage = (e: MessageEvent<ChannelMessage>) => {
+      const msg = e.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "state") {
+        if (!msg.userId || msg.userId !== userIdRef.current) return;
+        const incoming = sanitizeTimerState(msg.state);
+        if (incoming) adoptIfNewer(incoming, { broadcast: false });
+      } else if (msg.type === "signed-out") {
+        // Storage was already wiped by the tab that signed out; stop writing.
+        userIdRef.current = null;
+        offlineQueue.setQueueUser(null);
+        stateRef.current = DEFAULT_TIMER_STATE;
+        setState(DEFAULT_TIMER_STATE);
+      } else if (msg.type === "worklog-changed") {
+        requestHandshake();
+      }
+    };
+    return () => {
+      channel.close();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [adoptIfNewer, requestHandshake]);
+
+  // ── Stale timer (left running past midnight) ──────────────────────────────
+
+  const staleTimer = useMemo(() => getStaleInfo(state, todayKey), [state, todayKey]);
+
+  // ── Punch guard ───────────────────────────────────────────────────────────
+
+  const checkPunchGuard = useCallback((): ActionResult | null => {
+    if (punchBusyRef.current) return { success: false, error: "A punch is already being processed.", ignored: true };
+    if (Date.now() - lastPunchAtRef.current < PUNCH_DEBOUNCE_MS) {
+      return { success: false, error: "Please wait a moment before punching again.", ignored: true };
+    }
+    return null;
+  }, []);
+
+  const runPunch = useCallback((effects: () => Promise<unknown>) => {
+    punchBusyRef.current = true;
+    lastPunchAtRef.current = Date.now();
+    setIsPunching(true);
+    void effects()
+      .catch((err) => console.error("Punch sync failed:", err))
+      .finally(() => {
+        punchBusyRef.current = false;
+        setIsPunching(false);
+      });
+  }, []);
+
+  // ── Actions ───────────────────────────────────────────────────────────────
+
+  const startDay = useCallback(
+    (workHours: number, workMinutes: number, breakMinutes: number, entryTimeStr: string): ActionResult => {
+      const guard = checkPunchGuard();
+      if (guard) return guard;
+
+      const now = serverNow();
+      const [h, m] = entryTimeStr.split(":").map(Number);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) return { success: false, error: "Pick a valid start time." };
+      const nowDate = new Date(now);
+      const entryDate = new Date(now);
+      entryDate.setHours(h, m, 0, 0);
+      const entryMs = h === nowDate.getHours() && m === nowDate.getMinutes() ? now : entryDate.getTime();
+      if (entryMs > now) return { success: false, error: "Start time cannot be in the future." };
+
+      const prev = stateRef.current;
+      if (prev.isActive) return { success: false, error: "The timer is already running." };
+      const totalWorkMs = (workHours + workMinutes / 60) * MS_PER_HOUR;
+      const hasPriorSessionToday = Boolean(
+        prev.startTime && localDateKey(prev.startTime) === localDateKey(now) && prev.logs.length > 0,
+      );
+
+      let next: TimerState;
+      let punchInMs: number;
+      if (hasPriorSessionToday) {
+        const t = rebuildFromLogs(prev.logs);
+        const lastLog = t.lastLogTime ?? prev.lastStatusChange ?? prev.startTime ?? entryMs;
+        if (entryMs < lastLog) return { success: false, error: "Resume time must be at or after your last stop time." };
+        punchInMs = Math.max(entryMs, lastLog + 1000);
+        next = deriveStateFromLogs(
+          {
+            ...prev,
+            isActive: true,
+            targetWorkMs: prev.targetWorkMs || totalWorkMs,
+            targetBreakMs: prev.targetBreakMs || breakMinutes * MS_PER_MINUTE,
+          },
+          [{ type: LOG_IN, time: punchInMs }, ...prev.logs],
+          now,
+        );
+      } else {
+        punchInMs = entryMs;
+        next = {
+          ...DEFAULT_TIMER_STATE,
+          isActive: true,
+          startTime: entryMs,
+          targetWorkMs: totalWorkMs,
+          targetBreakMs: breakMinutes * MS_PER_MINUTE,
+          lastStatusChange: entryMs,
+          status: "working",
+          logs: [{ type: LOG_START, time: entryMs }],
+          lastUpdated: now,
+          customNotifications: [],
+        };
+      }
+
+      commit(next);
+      runPunch(async () => {
+        const r = await sendPunch("punch-in", punchInMs);
+        if (r.status === 409) requestHandshake();
+        await pushState(next);
+      });
+      return { success: true };
+    },
+    [checkPunchGuard, commit, pushState, requestHandshake, runPunch],
+  );
+
+  const punchToggle = useCallback(
+    (manualTimeMs?: number): ActionResult => {
+      const guard = checkPunchGuard();
+      if (guard) return guard;
+
+      const now = serverNow();
+      const punchTime = manualTimeMs ?? now;
+      if (punchTime > now) return { success: false, error: "Cannot punch in the future." };
+
+      const prev = stateRef.current;
+      if (!prev.isActive || (prev.status !== "working" && prev.status !== "break")) {
+        return { success: false, error: "The timer is not running." };
+      }
+      if (getStaleInfo(prev, localDateKey(now))) {
+        return { success: false, error: "Close the timer left running on a previous day first." };
+      }
+      if (prev.lastStatusChange && punchTime <= prev.lastStatusChange) {
+        return { success: false, error: "New punch time must be after the last action." };
+      }
+
+      const goingOut = prev.status === "working";
+      const next = deriveStateFromLogs(
+        prev,
+        [{ type: goingOut ? LOG_OUT : LOG_IN, time: punchTime }, ...prev.logs],
+        now,
+      );
+
+      commit(next);
+      runPunch(async () => {
+        const r = goingOut
+          ? await sendPunch("punch-out", punchTime)
+          : await sendPunch("punch-in", punchTime);
+        if (r.status === 409) requestHandshake();
+        await pushState(next);
+      });
+      return { success: true };
+    },
+    [checkPunchGuard, commit, pushState, requestHandshake, runPunch],
+  );
+
+  const endDay = useCallback((): ActionResult => {
+    const guard = checkPunchGuard();
+    if (guard) return guard;
+    const prev = stateRef.current;
+    if (!prev.isActive) return { success: false, error: "The timer is not running." };
+    const now = serverNow();
+
+    const wasWorking = prev.status === "working";
+    const logs = wasWorking ? [{ type: LOG_OUT, time: now }, ...prev.logs] : prev.logs;
+    const derived = deriveStateFromLogs(prev, logs, now);
+    const trailingBreak = prev.status === "break" && prev.lastStatusChange ? now - prev.lastStatusChange : 0;
+    const next: TimerState = {
+      ...derived,
+      isActive: false,
+      status: "idle",
+      accumulatedBreakMs: derived.accumulatedBreakMs + trailingBreak,
+      lastStatusChange: now,
+    };
+
+    commit(next);
+    runPunch(async () => {
+      if (wasWorking) await sendPunch("punch-out", now);
+      await pushState(next);
+    });
+    return { success: true };
+  }, [checkPunchGuard, commit, pushState, runPunch]);
+
+  const clearToday = useCallback(async (): Promise<ActionResult> => {
+    // Queued punches for today would otherwise re-create the cleared logs.
+    offlineQueue.clearQueue(isTimerQueueItem);
+    commit({ ...DEFAULT_TIMER_STATE, lastUpdated: serverNow() });
+
+    const r = await sendJson("/api/worklog/today", "DELETE");
+    if (r.ok) {
+      notifyWorklogChanged();
+      return { success: true };
+    }
+    if (r.queued) return { success: true }; // replayed when back online (same day only)
+    return { success: false, error: (r.data?.error as string) || "Failed to clear today's data on server." };
+  }, [commit, notifyWorklogChanged]);
+
+  /** Shared tail of every log edit: commit, then sync logs + state once. */
+  const commitLogEdit = useCallback(
+    (next: TimerState, { keepalive = false }: { keepalive?: boolean } = {}) => {
+      commit(next);
+      void (async () => {
+        const r = await syncTodayLogs(next.logs, keepalive);
+        await pushState(next, { keepalive });
+        if (r.ok) notifyWorklogChanged();
+      })();
+    },
+    [commit, pushState, notifyWorklogChanged],
+  );
+
+  const addHistoricalBreak = useCallback(
+    (punchOutMs: number, punchInMs: number): ActionResult => {
+      const prev = stateRef.current;
+      const now = serverNow();
+      const error = validateNewBreak(prev.logs, prev.status, punchOutMs, punchInMs, now);
+      if (error) return { success: false, error };
+      commitLogEdit(deriveStateFromLogs(prev, applyBreak(prev.logs, punchOutMs, punchInMs), now));
+      return { success: true };
+    },
+    [commitLogEdit],
+  );
+
+  const updateSession = useCallback(
+    (rowPunchIn: number, newPunchIn: number, newPunchOut: number | null): ActionResult => {
+      const prev = stateRef.current;
+      const now = serverNow();
+      const error = validateSessionEdit(prev.logs, prev.status, rowPunchIn, newPunchIn, newPunchOut, now);
+      if (error) return { success: false, error };
+      const logs = applySessionEdit(prev.logs, prev.status, rowPunchIn, newPunchIn, newPunchOut);
+      if (!logs) return { success: false, error: "That session no longer exists." };
+      commitLogEdit(deriveStateFromLogs(prev, logs, now));
+      return { success: true };
+    },
+    [commitLogEdit],
+  );
+
+  /**
+   * Delete the session that started at `rowPunchIn`. Deleting the ongoing
+   * session moves the timer to "break" (or back to idle if it was the only one).
+   * Pass keepalive when committing during page unload.
+   */
+  const deleteSession = useCallback(
+    (rowPunchIn: number, { keepalive = false }: { keepalive?: boolean } = {}): ActionResult => {
+      const prev = stateRef.current;
+      const logs = applySessionDelete(prev.logs, prev.status, rowPunchIn);
+      if (!logs) return { success: false, error: "That session no longer exists." };
+      commitLogEdit(deriveStateFromLogs(prev, logs, serverNow()), { keepalive });
+      return { success: true };
+    },
+    [commitLogEdit],
+  );
+
+  const terminatePreviousTimer = useCallback(
+    async (endTimeMs: number): Promise<ActionResult> => {
+      const now = serverNow();
+      const info = getStaleInfo(stateRef.current, localDateKey(now));
+      if (info) {
+        const error = validateStaleEnd(info, endTimeMs, now);
+        if (error) return { success: false, error };
+      }
+
+      // Make sure queued punches of that day reach the server first.
+      await offlineQueue.flush().catch(() => undefined);
+
+      const r = await sendJson(
+        "/api/worklog/terminate-previous",
+        "POST",
+        { endTime: new Date(endTimeMs).toISOString() },
+        { queueOnFailure: false },
+      );
+      if (!r.ok) {
+        return {
+          success: false,
+          error:
+            r.status === 0
+              ? "You're offline. Reconnect to close the previous day."
+              : (r.data?.error as string) || "Failed to close the previous timer.",
+        };
+      }
+      // The server cleared its TimerState; start today fresh.
+      commit({ ...DEFAULT_TIMER_STATE, lastUpdated: serverNow() });
+      notifyWorklogChanged();
+      return { success: true };
+    },
+    [commit, notifyWorklogChanged],
+  );
+
+  const addCustomNotification = useCallback(
+    (type: NotificationType, value: string, title?: string) => {
+      const prev = stateRef.current;
+      const notification: CustomNotification = {
+        id:
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : Math.random().toString(36).slice(2, 11),
+        type,
+        value,
+        title,
+        hasFired: false,
+      };
+      const next = {
+        ...prev,
+        customNotifications: [...(prev.customNotifications || []), notification],
+        lastUpdated: serverNow(),
+      };
+      commit(next);
+      void pushState(next);
+    },
+    [commit, pushState],
+  );
+
+  const deleteCustomNotification = useCallback(
+    (id: string) => {
+      const prev = stateRef.current;
+      const next = {
+        ...prev,
+        customNotifications: (prev.customNotifications || []).filter((n) => n.id !== id),
+        lastUpdated: serverNow(),
+      };
+      commit(next);
+      void pushState(next);
+    },
+    [commit, pushState],
+  );
+
   return {
     state,
-    totalWork,
-    totalBreak,
-    remainingWork,
-    remainingBreak,
-    isOvertime,
-    currentTime,
-    lastSynced,
+    todayKey,
+    staleTimer,
     isLoaded,
-    isStaleTimer,
+    isSyncing,
+    isPunching,
+    syncStatusText,
+    lastSynced,
     startDay,
     punchToggle,
-    addHistoricalBreak,
-    resetDay,
+    endDay,
     clearToday,
+    addHistoricalBreak,
+    updateSession,
+    deleteSession,
     terminatePreviousTimer,
-    updateSession: useCallback(
-      (index: number, newPunchIn: number, newPunchOut: number | null) => {
-        setState((prev) => {
-          const rows = buildSessionRows(prev.logs, prev.status);
-          const rowToEdit = rows[index];
-          if (!rowToEdit) return prev;
-
-          const newLogs = [...prev.logs];
-          newLogs[rowToEdit.inLogIndex] = {
-            ...newLogs[rowToEdit.inLogIndex],
-            time: newPunchIn,
-          };
-          if (rowToEdit.outLogIndex !== null && newPunchOut !== null) {
-            newLogs[rowToEdit.outLogIndex] = {
-              ...newLogs[rowToEdit.outLogIndex],
-              time: newPunchOut,
-            };
-          }
-
-          // Sort logs descending (latest first) as per useWorkTimer convention
-          newLogs.sort((a, b) => b.time - a.time);
-
-          // Recalculate accumulated times
-          const sortedAsc = [...newLogs].sort((a, b) => a.time - b.time);
-          let accWork = 0;
-          let accBreak = 0;
-          let lastOut: number | null = null;
-          let currentIn: number | null = null;
-
-          for (const log of sortedAsc) {
-            if (log.type === "Start" || log.type === "Punch In (Work)") {
-              currentIn = log.time;
-              if (lastOut !== null) {
-                accBreak += currentIn - lastOut;
-              }
-            } else if (log.type === "Punch Out (Break)" && currentIn !== null) {
-              accWork += log.time - currentIn;
-              lastOut = log.time;
-              currentIn = null;
-            }
-          }
-
-          // If the last session is ongoing, status remains 'working'
-          // and we only care about accumulated completed work.
-          // currentSessionWork will be added in the computed values.
-
-          const newState: TimerState = {
-            ...prev,
-            logs: newLogs,
-            accumulatedWorkMs: accWork,
-            accumulatedBreakMs: accBreak,
-            startTime: index === 0 ? newPunchIn : prev.startTime,
-            // If the edited row was the most recent one, update lastStatusChange
-            lastStatusChange:
-              index === rows.length - 1
-                ? (prev.status === "working" ? newPunchIn : (newPunchOut ?? prev.lastStatusChange))
-                : prev.lastStatusChange,
-            lastUpdated: getNow(),
-          };
-
-          syncTimerStateToBackend(newState);
-          // Also sync to worklog table
-          fetch("/api/worklog/today/sync", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ logs: newLogs }),
-          })
-            .then((res) => {
-              if (!res.ok) {
-                offlineQueue.enqueue("/api/worklog/today/sync", "POST", { logs: newLogs });
-              }
-            })
-            .catch(() => {
-              offlineQueue.enqueue("/api/worklog/today/sync", "POST", { logs: newLogs });
-            });
-
-          return newState;
-        });
-      },
-      [],
-    ),
-    deleteSession: useCallback((index: number) => {
-      setState((prev) => {
-        const rows = buildSessionRows(prev.logs, prev.status);
-        const rowToDelete = rows[index];
-        if (!rowToDelete) return prev;
-
-        const newLogs = prev.logs.filter(
-          (_, i) =>
-            i !== rowToDelete.inLogIndex && i !== rowToDelete.outLogIndex,
-        );
-
-        // Recalculate accumulated times
-        const sortedAsc = [...newLogs].sort((a, b) => a.time - b.time);
-        let accWork = 0;
-        let accBreak = 0;
-        let lastOut: number | null = null;
-        let currentIn: number | null = null;
-
-        for (const log of sortedAsc) {
-          if (log.type === "Start" || log.type === "Punch In (Work)") {
-            currentIn = log.time;
-            if (lastOut !== null) {
-              accBreak += currentIn - lastOut;
-            }
-          } else if (log.type === "Punch Out (Break)" && currentIn !== null) {
-            accWork += log.time - currentIn;
-            lastOut = log.time;
-            currentIn = null;
-          }
-        }
-
-        const newState: TimerState = {
-          ...prev,
-          logs: newLogs,
-          accumulatedWorkMs: accWork,
-          accumulatedBreakMs: accBreak,
-          lastUpdated: getNow(),
-          };
-
-        // If we deleted all logs, reset active state? Or just let it be empty?
-        if (newLogs.length === 0) {
-           newState.isActive = false;
-           newState.status = "idle";
-           newState.startTime = null;
-           newState.lastStatusChange = null;
-        }
-
-        syncTimerStateToBackend(newState);
-        fetch("/api/worklog/today/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ logs: newLogs }),
-        })
-          .then((res) => {
-            if (!res.ok) {
-              offlineQueue.enqueue("/api/worklog/today/sync", "POST", { logs: newLogs });
-            }
-          })
-          .catch(() => {
-            offlineQueue.enqueue("/api/worklog/today/sync", "POST", { logs: newLogs });
-          });
-
-        return newState;
-      });
-    }, []),
-    addCustomNotification: useCallback(
-      (type: "time" | "complete" | "overtime" | "punch_out", value: string, title?: string) => {
-        setState((prev) => {
-          const currentList = prev.customNotifications || [];
-          const newNotif: CustomNotification = {
-            id: Math.random().toString(36).substr(2, 9),
-            type,
-            value,
-            title,
-            hasFired: false,
-          };
-          const newState = {
-            ...prev,
-            customNotifications: [...currentList, newNotif],
-            lastUpdated: getNow(),
-          };
-          syncTimerStateToBackend(newState);
-          return newState;
-        });
-      },
-      [],
-    ),
-    deleteCustomNotification: useCallback(
-      (id: string) => {
-        setState((prev) => {
-          const currentList = prev.customNotifications || [];
-          const newState = {
-            ...prev,
-            customNotifications: currentList.filter((n) => n.id !== id),
-            lastUpdated: getNow(),
-          };
-          syncTimerStateToBackend(newState);
-          return newState;
-        });
-      },
-      [],
-    ),
-    formatTime,
-    formatShortTime,
+    syncHandshake,
+    addCustomNotification,
+    deleteCustomNotification,
   };
 }

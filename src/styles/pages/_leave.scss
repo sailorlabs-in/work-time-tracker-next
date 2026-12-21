@@ -1,0 +1,391 @@
+/* ═══════════════════════════════════════════════
+   LEAVE PAGE & SHARED LEAVE MODALS
+   ═══════════════════════════════════════════════ */
+
+.main-content.leave-page {
+  max-width: 960px;
+}
+
+.leave-container {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.leave-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+
+  h1.gradient-text {
+    text-align: left;
+    margin-bottom: 4px;
+  }
+
+  p {
+    font-size: 0.95rem;
+    max-width: 52ch;
+  }
+}
+
+.leave-header-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.leave-calendar-link,
+.leave-mark-btn {
+  text-decoration: none;
+  padding: 9px 18px;
+  min-height: 40px;
+  font-size: 0.88rem;
+}
+
+.leave-mark-btn {
+  width: auto;
+}
+
+.leave-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 16px;
+
+  svg {
+    color: var(--accent-primary);
+    flex-shrink: 0;
+  }
+}
+
+/* ── List ── */
+.leave-list-card {
+  padding: 22px 24px;
+}
+
+.leave-list-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+
+  .leave-card-title {
+    margin-bottom: 0;
+  }
+}
+
+.leave-history-select {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+
+  label {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 0.85rem;
+    white-space: nowrap;
+  }
+
+  select {
+    width: auto;
+    min-width: 170px;
+    padding: 8px 12px;
+    font-family: inherit;
+    font-size: 0.88rem;
+  }
+}
+
+.leave-months {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  transition: opacity 0.2s ease;
+
+  &.is-refreshing {
+    opacity: 0.6;
+  }
+}
+
+.leave-month-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.leave-rows {
+  list-style: none;
+}
+
+/* One leave: date leaf | reason + when | actions */
+.leave-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--card-border);
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &.is-new .leave-row-reason {
+    color: var(--accent-primary);
+  }
+}
+
+/* Tear-off desk-calendar leaf: the month on a band, the day below. Red while
+   the leave is current or ahead, grey once it's over. */
+.leave-leaf {
+  width: 58px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: 0 2px 0 var(--card-border);
+  font-family: var(--font-heading);
+  line-height: 1;
+}
+
+.leave-leaf-month {
+  align-self: stretch;
+  padding: 4px 0 3px;
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--danger);
+  white-space: nowrap;
+}
+
+.leave-leaf-day {
+  padding-top: 7px;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+
+  &.is-range {
+    padding-top: 9px;
+    padding-bottom: 2px;
+    font-size: 0.95rem;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+}
+
+.leave-leaf-sub {
+  padding: 3px 0 7px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.leave-row.is-past {
+  .leave-leaf-month {
+    background: var(--slate);
+  }
+
+  .leave-leaf-day,
+  .leave-row-reason {
+    color: var(--text-secondary);
+  }
+}
+
+.leave-row-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.leave-row-reason {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.4;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.leave-row-when {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.leave-row-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.leave-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+
+  &:hover {
+    background: var(--slate-bg);
+    color: var(--text-main);
+  }
+
+  &.is-danger:hover {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+  }
+}
+
+/* ── Modals (mark / edit / details) ── */
+.leave-modal-card {
+  max-width: 460px;
+  padding: 24px;
+}
+
+.leave-form-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.leave-modal-card textarea {
+  resize: vertical;
+  min-height: 84px;
+}
+
+.leave-field-help {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.leave-reason-help {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.leave-badge {
+  align-self: flex-start;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--danger) 88%, #000);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.leave-detail-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+
+  h2 {
+    font-size: 1.15rem;
+    line-height: 1.3;
+  }
+}
+
+.leave-detail-days {
+  font-size: 0.85rem;
+}
+
+.leave-detail-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+
+  p {
+    color: var(--text-main);
+    font-size: 0.95rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+.leave-detail-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--danger);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+@media (max-width: 640px) {
+  .leave-list-card {
+    padding: 18px 16px;
+  }
+
+  .leave-header-actions {
+    width: 100%;
+
+    > * {
+      flex: 1;
+    }
+  }
+
+  .leave-history-select {
+    width: 100%;
+
+    select {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  .leave-form-dates {
+    grid-template-columns: 1fr;
+  }
+
+  .leave-row {
+    gap: 12px;
+    align-items: start;
+  }
+
+  .leave-leaf {
+    width: 52px;
+  }
+
+  .leave-leaf-day.is-range {
+    font-size: 0.82rem;
+  }
+
+  .leave-modal-card {
+    padding: 20px 18px;
+  }
+}
