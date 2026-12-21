@@ -205,7 +205,7 @@ export default function UserTimelogsTab({
                   </h4>
                   <p>
                     These timers have been running for more than 12 hours. Stopping will close their last open entry on
-                    the calendar day they started at 23:59:00 IST.
+                    the calendar day they started at 23:59:00 (in their timezone).
                   </p>
                 </div>
               </div>
@@ -288,7 +288,7 @@ export default function UserTimelogsTab({
                               type="button"
                               className="btn-icon-action btn-icon-danger"
                               onClick={() => setUserToStop(u)}
-                              title={`Stop Timer (Running ${formatElapsed(timer.elapsedMs)}: closes on start day at 23:59 IST)`}
+                              title={`Stop Timer (Running ${formatElapsed(timer.elapsedMs)}: closes on start day at 23:59 in their timezone)`}
                               aria-label={`Stop timer for ${who} (over 12 hours)`}
                             >
                               <RiStopCircleLine size={18} aria-hidden="true" />

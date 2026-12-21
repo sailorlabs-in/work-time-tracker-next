@@ -142,6 +142,10 @@ body {
   color: var(--text-muted);
 }
 
+.text-danger {
+  color: var(--danger);
+}
+
 @media (max-width: 640px) {
   .gradient-text {
     font-size: 1.65rem;

@@ -107,7 +107,9 @@ export default function AuditLogTab({
   const ids = useId();
   const now = useMinuteNow();
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const url = buildUrl(filters);
+  const hasFilters = Object.values(filters).some(Boolean);
+  const dateError = filters.from && filters.to && filters.to < filters.from ? "“To” must be on or after “From”." : "";
+  const url = dateError ? null : buildUrl(filters);
   const first = useFetchJson<AuditPage>(url, "Failed to load the audit log.");
   const [extra, setExtra] = useState<ExtraPages | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -115,8 +117,8 @@ export default function AuditLogTab({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   // Extra pages only belong to the filter set (and first page) they were loaded for.
-  const firstPage = first.loading ? null : first.data;
-  const pageKey = firstPage ? `${url}|${firstPage.items[0]?.id ?? ""}` : "";
+  const firstPage = first.loading || dateError ? null : first.data;
+  const pageKey = firstPage && url ? `${url}|${firstPage.items[0]?.id ?? ""}` : "";
   const ownExtra = extra && extra.key === pageKey ? extra : null;
   const items = firstPage ? [...firstPage.items, ...(ownExtra?.items ?? [])] : [];
   const nextCursor = ownExtra ? ownExtra.nextCursor : (firstPage?.nextCursor ?? null);
@@ -153,8 +155,6 @@ export default function AuditLogTab({
       return next;
     });
 
-  const hasFilters = Object.values(filters).some(Boolean);
-  const dateError = filters.from && filters.to && filters.to < filters.from ? "“To” must be on or after “From”." : "";
   const sortedUsers = [...usersState.users].sort((a, b) =>
     (a.name || a.email).localeCompare(b.name || b.email, undefined, { sensitivity: "base" }),
   );
