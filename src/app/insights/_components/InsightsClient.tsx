@@ -34,14 +34,14 @@ function signedHours(ms: number): string {
 export default function InsightsClient({ timeFormat }: { timeFormat: string }) {
   const ids = useId();
   const todayKey = useTodayKey();
-  const [preset, setPreset] = useState<RangePreset>("12w");
+  const [preset, setPreset] = useState<RangePreset>("thisMonth");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
 
   const activeRange = (() => {
     if (!todayKey) return null;
     if (preset === "custom") {
-      const fallback = presetRange("4w", todayKey);
+      const fallback = presetRange("thisMonth", todayKey);
       return { from: customFrom || fallback.from, to: customTo || fallback.to };
     }
     return presetRange(preset, todayKey);
@@ -70,7 +70,7 @@ export default function InsightsClient({ timeFormat }: { timeFormat: string }) {
 
   const selectPreset = (next: RangePreset) => {
     if (next === "custom" && todayKey && !customFrom && !customTo) {
-      const seed = activeRange ?? presetRange("4w", todayKey);
+      const seed = activeRange ?? presetRange("thisMonth", todayKey);
       setCustomFrom(seed.from);
       setCustomTo(seed.to);
     }
