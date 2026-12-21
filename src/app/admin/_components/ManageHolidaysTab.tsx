@@ -58,18 +58,38 @@ export default function ManageHolidaysTab() {
   }, []);
 
   useEffect(() => {
-    void fetchHolidays();
+    let cancelled = false;
+    fetch("/api/admin/holidays")
+      .then(async (res) => {
+        const data = await res.json();
+        if (cancelled) return;
+        if (res.ok && Array.isArray(data)) setHolidays(data);
+        else setHolidayStatus({ type: "error", text: data?.error || "Failed to load holidays." });
+      })
+      .catch(() => {
+        if (!cancelled) setHolidayStatus({ type: "error", text: "Failed to load holidays." });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
     fetch("/api/admin/weekend-policy")
       .then((res) => res.json())
       .then((data) => {
-        if (data) {
+        if (!cancelled && data) {
           setSundayOff(data.sundayOff ?? true);
           setSaturdayRule(data.saturdayRule || "alternate_135");
           setCustomSaturdays(data.customSaturdays || []);
         }
       })
-      .catch(() => setPolicyStatus({ type: "error", text: "Failed to load the weekend policy." }));
-  }, [fetchHolidays]);
+      .catch(() => {
+        if (!cancelled) setPolicyStatus({ type: "error", text: "Failed to load the weekend policy." });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const resetForm = () => {
     setEditingId(null);

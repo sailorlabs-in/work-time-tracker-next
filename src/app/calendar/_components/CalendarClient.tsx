@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import type { DatesSetArg, DayCellContentArg, EventClickArg } from "@fullcalendar/core";
 import type { DateClickArg } from "@fullcalendar/interaction";
@@ -13,6 +13,7 @@ import ExportMenu from "./ExportMenu";
 import MonthPrintReport from "./MonthPrintReport";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useDialog } from "@/hooks/useDialog";
+import { useMinuteNow } from "@/hooks/useMinuteNow";
 import { WeekendPolicyData, DEFAULT_WEEKEND_POLICY, isWeekendOffDay } from "@/lib/weekendPolicy";
 import { addDaysToKey, formatDuration, localDateKey } from "@/lib/time";
 import {
@@ -72,10 +73,19 @@ function saveCalendarCache(events: CalendarEvent[], holidays: Holiday[], notes?:
   }
 }
 
-function loadCalendarCache(): CalendarCache | null {
+const emptySubscribe = () => () => {};
+const getServerCacheRaw = () => null;
+function getClientCacheRaw(): string | null {
   try {
-    const raw = localStorage.getItem(CALENDAR_CACHE_KEY);
-    if (!raw) return null;
+    return localStorage.getItem(CALENDAR_CACHE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function parseCalendarCache(raw: string | null): CalendarCache | null {
+  if (!raw) return null;
+  try {
     return JSON.parse(raw) as CalendarCache;
   } catch {
     return null;
@@ -148,9 +158,10 @@ export default function CalendarClient({
   const useCache = !adminUserId;
   const fmt = timeFormat || "12h";
 
-  const [events, setEvents] = useState<CalendarEvent[]>(initialEvents);
-  const [holidays, setHolidays] = useState<Holiday[]>(initialHolidays);
-  const [notes, setNotes] = useState<DayNote[]>(initialNotes);
+  const [serverEvents, setEvents] = useState<CalendarEvent[]>(initialEvents);
+  const [serverHolidays, setHolidays] = useState<Holiday[]>(initialHolidays);
+  const [serverNotes, setNotes] = useState<DayNote[]>(initialNotes);
+  const [hasServerUpdate, setHasServerUpdate] = useState(false);
   const [weekendPolicy, setWeekendPolicy] = useState<WeekendPolicyData>(
     initialWeekendPolicy || DEFAULT_WEEKEND_POLICY,
   );
@@ -159,54 +170,45 @@ export default function CalendarClient({
   const [dayModalDate, setDayModalDate] = useState<string | null>(null);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showSalaryModal, setShowSalaryModal] = useState(false);
-  const [currentTime, setCurrentTime] = useState<Date | null>(null);
+  const nowMs = useMinuteNow();
   const [currentMonth, setCurrentMonth] = useState<string>("");
   const [printReport, setPrintReport] = useState<MonthReport | null>(null);
   const [exportError, setExportError] = useState("");
 
+  // Offline SSR fallback via useSyncExternalStore (no hydration mismatch, no setState in effect).
+  const cachedRaw = useSyncExternalStore(emptySubscribe, getClientCacheRaw, getServerCacheRaw);
+  const fallbackCache = useMemo(
+    () => (useCache && initialEvents.length === 0 && !hasServerUpdate ? parseCalendarCache(cachedRaw) : null),
+    [useCache, initialEvents.length, hasServerUpdate, cachedRaw],
+  );
+  const usedCache = fallbackCache !== null;
+
+  const baseEvents = fallbackCache ? fallbackCache.events : serverEvents;
+  const holidays = fallbackCache ? fallbackCache.holidays : serverHolidays;
+  const notes = fallbackCache?.notes ?? serverNotes;
+
+  // Derive running sessions growing every minute without mutating state in an effect.
+  const events = useMemo(() => {
+    if (!nowMs || !baseEvents.some((e) => e.extendedProps.isActive)) return baseEvents;
+    const nowIso = new Date(nowMs).toISOString();
+    return baseEvents.map((event) => {
+      if (!event.extendedProps.isActive) return event;
+      const durationMs = nowMs - new Date(event.start).getTime();
+      return {
+        ...event,
+        end: nowIso,
+        title: `Work: ${(durationMs / 3600000).toFixed(1)}h 🟢`,
+      };
+    });
+  }, [baseEvents, nowMs]);
+
   const rangeRef = useRef<VisibleRange | null>(null);
   const firstRangeHandledRef = useRef(false);
-  const usedCacheRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
-  const dataRef = useRef({ events, holidays, notes });
+  const dataRef = useRef({ events: baseEvents, holidays, notes });
   useEffect(() => {
-    dataRef.current = { events, holidays, notes };
-  }, [events, holidays, notes]);
-
-  // Offline SSR fallback: when the server sent nothing, show the last cached data.
-  useEffect(() => {
-    if (!useCache || initialEvents.length > 0) return;
-    const cache = loadCalendarCache();
-    if (!cache) return;
-    usedCacheRef.current = true;
-    setEvents(cache.events);
-    setHolidays(cache.holidays);
-    if (cache.notes) setNotes(cache.notes);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    setCurrentTime(new Date());
-    const interval = setInterval(() => setCurrentTime(new Date()), 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Keep running sessions growing every minute
-  useEffect(() => {
-    if (!currentTime) return;
-    setEvents((prev) => {
-      if (!prev.some((e) => e.extendedProps.isActive)) return prev;
-      return prev.map((event) => {
-        if (!event.extendedProps.isActive) return event;
-        const durationMs = currentTime.getTime() - new Date(event.start).getTime();
-        return {
-          ...event,
-          end: currentTime.toISOString(),
-          title: `Work: ${(durationMs / 3600000).toFixed(1)}h 🟢`,
-        };
-      });
-    });
-  }, [currentTime]);
+    dataRef.current = { events: baseEvents, holidays, notes };
+  }, [baseEvents, holidays, notes]);
 
   const logsUrl = useCallback(
     (startDate: string, endDate: string) => {
@@ -267,6 +269,7 @@ export default function CalendarClient({
             }
           }
           setEvents(nextEvents);
+          setHasServerUpdate(true);
           setLoadError("");
         } else {
           let message = "Couldn't load this period's work logs.";
@@ -329,7 +332,7 @@ export default function CalendarClient({
       firstRangeHandledRef.current = true;
       if (
         !adminUserId &&
-        !usedCacheRef.current &&
+        !usedCache &&
         initialRange &&
         range.first >= initialRange.start &&
         range.last <= initialRange.end
@@ -352,8 +355,8 @@ export default function CalendarClient({
 
   // ── Derived maps (all keyed by local "YYYY-MM-DD") ───────────
   const dailySummaryMap = useMemo(
-    () => summarizeByDay(events, currentTime ? currentTime.getTime() : Date.now()),
-    [events, currentTime],
+    () => summarizeByDay(events, nowMs),
+    [events, nowMs],
   );
 
   const holidaysMap = useMemo(() => {
@@ -375,13 +378,13 @@ export default function CalendarClient({
   // ── Month stats ──────────────────────────────────────────────
   const stats = useMemo(() => {
     if (!currentMonth) return { totalMonthHours: 0, totalDaysWorked: 0, avgHoursPerDay: 0 };
-    const nowMs = currentTime ? currentTime.getTime() : Date.now();
     const daily: Record<string, number> = {};
     events.forEach((e) => {
       if (e.extendedProps.type !== "work") return;
       const day = eventDayKey(e.start);
       if (!day.startsWith(`${currentMonth}-`)) return;
       const endMs = e.end ? new Date(e.end).getTime() : nowMs;
+      if (!endMs) return;
       daily[day] = (daily[day] || 0) + Math.max(0, endMs - new Date(e.start).getTime()) / 3600000;
     });
     const totalHours = Object.values(daily).reduce((s, h) => s + h, 0);
@@ -391,7 +394,7 @@ export default function CalendarClient({
       totalDaysWorked: totalDays,
       avgHoursPerDay: totalDays > 0 ? totalHours / totalDays : 0,
     };
-  }, [events, currentMonth, currentTime]);
+  }, [events, currentMonth, nowMs]);
 
   // ── Export / print ───────────────────────────────────────────
   const monthLabel = useMemo(() => {

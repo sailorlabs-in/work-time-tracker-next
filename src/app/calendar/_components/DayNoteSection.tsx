@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { readError } from "./worklogSync";
 
 interface Props {
@@ -15,14 +15,11 @@ interface Props {
 
 /** View / edit the free-text note attached to a day. */
 export default function DayNoteSection({ date, note, adminUserId, onSaved, onError, onBeforeSave, onRefresh }: Props) {
-  const [localNote, setLocalNote] = useState(note || "");
+  const [draft, setDraft] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const textareaId = useId();
-
-  useEffect(() => {
-    setLocalNote(note || "");
-  }, [note]);
+  const localNote = draft ?? (note || "");
 
   const handleSave = async () => {
     onBeforeSave();
@@ -40,6 +37,7 @@ export default function DayNoteSection({ date, note, adminUserId, onSaved, onErr
 
       if (res.ok) {
         onSaved("Note saved successfully.");
+        setDraft(null);
         setIsEditing(false);
         onRefresh();
       } else {
@@ -57,7 +55,14 @@ export default function DayNoteSection({ date, note, adminUserId, onSaved, onErr
       <div className="dm-notes-header">
         <span className="dm-notes-title">📝 Day Note</span>
         {!isEditing && (
-          <button type="button" className="dm-notes-action-btn" onClick={() => setIsEditing(true)}>
+          <button
+            type="button"
+            className="dm-notes-action-btn"
+            onClick={() => {
+              setDraft(note || "");
+              setIsEditing(true);
+            }}
+          >
             {localNote ? "Edit Note" : "Add Note"}
           </button>
         )}
@@ -71,7 +76,7 @@ export default function DayNoteSection({ date, note, adminUserId, onSaved, onErr
           <textarea
             id={textareaId}
             value={localNote}
-            onChange={(e) => setLocalNote(e.target.value)}
+            onChange={(e) => setDraft(e.target.value)}
             placeholder="Add note for this day..."
             className="dm-notes-textarea"
             autoFocus
@@ -81,7 +86,7 @@ export default function DayNoteSection({ date, note, adminUserId, onSaved, onErr
               type="button"
               className="btn-secondary btn-small-action"
               onClick={() => {
-                setLocalNote(note || "");
+                setDraft(null);
                 setIsEditing(false);
               }}
               disabled={isSaving}

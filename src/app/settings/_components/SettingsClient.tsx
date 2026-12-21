@@ -112,7 +112,8 @@ export default function SettingsClient() {
   const [newHolDurationH, setNewHolDurationH] = useState(0);
   const [newHolDurationM, setNewHolDurationM] = useState(0);
   const [editingHolId, setEditingHolId] = useState<string | null>(null);
-  const [isLoadingHolidays, setIsLoadingHolidays] = useState(false);
+  const [holidaysLoaded, setHolidaysLoaded] = useState(false);
+  const isLoadingHolidays = !useServerPolicy && Boolean(session?.user) && !holidaysLoaded;
   const [isSavingHoliday, setIsSavingHoliday] = useState(false);
   const [policyMessage, setPolicyMessage] = useState<Message>({ type: "", text: "" });
   const [holidayMessage, setHolidayMessage] = useState<Message>({ type: "", text: "" });
@@ -120,6 +121,7 @@ export default function SettingsClient() {
   const [isDeletingHoliday, setIsDeletingHoliday] = useState(false);
 
   useEffect(() => {
+    const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     async function fetchProfile() {
       if (!session?.user) return;
       try {
@@ -135,25 +137,25 @@ export default function SettingsClient() {
           setWorkHours(data.workHours ?? 8);
           setWorkMinutes(data.workMinutes ?? 0);
           setBreakMinutes(data.breakMinutes ?? 60);
-          setTimezone(data.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone);
+          setTimezone(data.timezone || detectedTz || "");
           setUseServerPolicy(data.useServerPolicy ?? true);
+        } else if (detectedTz) {
+          setTimezone(detectedTz);
         }
       } catch (error) {
         console.error("Failed to load profile:", error);
+        if (detectedTz) setTimezone(detectedTz);
       } finally {
         setIsLoadingProfile(false);
       }
     }
     fetchProfile();
-
-    // Auto-detect timezone from browser
-    const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (detectedTz) setTimezone(detectedTz);
   }, [session]);
 
   // Fetch custom weekend policy and holidays when useServerPolicy is toggled off
   useEffect(() => {
     if (!useServerPolicy && session?.user) {
+      let cancelled = false;
       // Fetch user's custom weekend policy
       fetch("/api/user/weekend-policy")
         .then(async (r) => {
@@ -161,22 +163,33 @@ export default function SettingsClient() {
           return r.json();
         })
         .then((data) => {
-          if (data) {
+          if (!cancelled && data) {
             setCustomSundayOff(data.sundayOff ?? true);
             setCustomSaturdayRule(data.saturdayRule || "alternate_135");
             setCustomSaturdays(data.customSaturdays || []);
           }
         })
-        .catch((err: Error) =>
-          setPolicyMessage({ type: "error", text: err.message || "Failed to load your weekend policy." }),
-        );
+        .catch((err: Error) => {
+          if (!cancelled) {
+            setPolicyMessage({ type: "error", text: err.message || "Failed to load your weekend policy." });
+          }
+        });
 
-      // Fetch user's custom holidays
-      setIsLoadingHolidays(true);
+      // Fetch user's custom holidays (loading state is derived from holidaysLoaded)
       fetchUserHolidays()
-        .then(setUserHolidays)
-        .catch((err: Error) => setHolidayMessage({ type: "error", text: err.message }))
-        .finally(() => setIsLoadingHolidays(false));
+        .then((list) => {
+          if (!cancelled) setUserHolidays(list);
+        })
+        .catch((err: Error) => {
+          if (!cancelled) setHolidayMessage({ type: "error", text: err.message });
+        })
+        .finally(() => {
+          if (!cancelled) setHolidaysLoaded(true);
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
   }, [useServerPolicy, session]);
 

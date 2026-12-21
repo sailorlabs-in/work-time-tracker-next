@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useId, useMemo } from "react";
+import { useState, useId, useMemo } from "react";
 import {
   RiCloseLine,
   RiCalculatorLine,
@@ -13,6 +13,7 @@ import {
 import { WeekendPolicyData, DEFAULT_WEEKEND_POLICY, isWeekendOffDay, getMonthWeekendOffs } from "@/lib/weekendPolicy";
 import { roundOvertimeMinutes } from "@/lib/time";
 import { useDialog } from "@/hooks/useDialog";
+import { useMinuteNow } from "@/hooks/useMinuteNow";
 import { eventDayKey, storedDayKey } from "./dayStats";
 import { classifyPaidMonthOffs, isHalfDayEntry } from "./holidayHelpers";
 import type { CalendarEvent, Holiday } from "./types";
@@ -56,6 +57,25 @@ interface Props {
   weekendPolicy?: WeekendPolicyData;
 }
 
+function readStoredSalary(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const saved = localStorage.getItem(SALARY_STORAGE_KEY);
+    return saved ? deobfuscateSalary(saved) : "";
+  } catch {
+    return "";
+  }
+}
+
+interface FieldOverrides {
+  forKey: string;
+  extraOffs?: number;
+  reducedHours?: number;
+  expectedOvertime?: number;
+  takenLeave?: number;
+  leaveUnit?: "days" | "hours";
+}
+
 export default function SalaryCalculatorModal({
   currentMonth,
   events,
@@ -66,36 +86,27 @@ export default function SalaryCalculatorModal({
 }: Props) {
   const titleId = useId();
   const dialogRef = useDialog<HTMLDivElement>(onClose);
+  const nowMs = useMinuteNow();
   const workDurationHours = workDurationMs / 3600000;
   // ── State Variables ────────────────────────────────────────
-  const [baseSalaryInput, setBaseSalaryInput] = useState<string>("");
-  const [dailyDurationInput, setDailyDurationInput] = useState<string>(workDurationHours.toString());
-
-  useEffect(() => {
-    setDailyDurationInput(workDurationHours.toString());
-  }, [workDurationHours]);
+  const [baseSalaryInput, setBaseSalaryInput] = useState<string>(() => readStoredSalary());
+  const [dailyDurationOverride, setDailyDurationOverride] = useState<{
+    baseHours: number;
+    value: string;
+  } | null>(null);
+  const dailyDurationInput =
+    dailyDurationOverride && dailyDurationOverride.baseHours === workDurationHours
+      ? dailyDurationOverride.value
+      : workDurationHours.toString();
+  const setDailyDurationInput = (value: string) =>
+    setDailyDurationOverride({ baseHours: workDurationHours, value });
 
   const dailyDuration = parseFloat(dailyDurationInput) || workDurationHours || 8;
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
-  const [extraOffs, setExtraOffs] = useState<number>(0);
-  const [reducedHours, setReducedHours] = useState<number>(0);
-  const [expectedOvertime, setExpectedOvertime] = useState<number>(0);
-  const [takenLeave, setTakenLeave] = useState<number>(0);
-  const [leaveUnit, setLeaveUnit] = useState<"days" | "hours">("days");
+  const [overrides, setOverrides] = useState<FieldOverrides | null>(null);
 
   const [copied, setCopied] = useState<boolean>(false);
   const [showSavedNotification, setShowSavedNotification] = useState<boolean>(false);
-
-  // ── Load the device-stored base salary ─────────────────────
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(SALARY_STORAGE_KEY);
-      const value = saved ? deobfuscateSalary(saved) : "";
-      if (value) setBaseSalaryInput(value);
-    } catch {
-      // storage unavailable
-    }
-  }, []);
 
   // Keep the base salary (obfuscated) on this device only
   const handleBaseSalaryChange = (val: string) => {
@@ -158,7 +169,7 @@ export default function SalaryCalculatorModal({
 
       const totalWorkMs = dayWorkEvents.reduce((sum, e) => {
         const start = new Date(e.start).getTime();
-        const end = e.end ? new Date(e.end).getTime() : Date.now();
+        const end = e.end ? new Date(e.end).getTime() : nowMs || start;
         return sum + Math.max(0, end - start);
       }, 0);
 
@@ -219,25 +230,35 @@ export default function SalaryCalculatorModal({
       insufficientDays: defaultInsufficientDays,
       totalPresentWorkingHours: parseFloat(totalPresentWorkingHours.toFixed(2)),
     };
-  }, [selectedMonth, workEventsByDay, holidays, dailyDuration, weekendPolicy]);
+  }, [selectedMonth, workEventsByDay, holidays, dailyDuration, weekendPolicy, nowMs]);
 
-  // Sync state with calculated defaults when calendar defaults change
-  useEffect(() => {
-    setExtraOffs(calendarDefaults.extraOffs);
-    setReducedHours(calendarDefaults.reducedHours);
-    setExpectedOvertime(calendarDefaults.overtime);
-    setLeaveUnit("days");
-    setTakenLeave(calendarDefaults.absentDays);
-  }, [calendarDefaults]);
+  // Derive editable fields from calendarDefaults, preserving user edits until defaults change.
+  const defaultsKey = `${selectedMonth}|${calendarDefaults.extraOffs}|${calendarDefaults.reducedHours}|${calendarDefaults.overtime}|${calendarDefaults.absentDays}`;
+  const activeOverrides = overrides && overrides.forKey === defaultsKey ? overrides : null;
+  const extraOffs = activeOverrides?.extraOffs ?? calendarDefaults.extraOffs;
+  const reducedHours = activeOverrides?.reducedHours ?? calendarDefaults.reducedHours;
+  const expectedOvertime = activeOverrides?.expectedOvertime ?? calendarDefaults.overtime;
+  const takenLeave = activeOverrides?.takenLeave ?? calendarDefaults.absentDays;
+  const leaveUnit = activeOverrides?.leaveUnit ?? "days";
+
+  const updateOverrides = (patch: Omit<FieldOverrides, "forKey">) =>
+    setOverrides((prev) => ({
+      ...(prev && prev.forKey === defaultsKey ? prev : { forKey: defaultsKey }),
+      forKey: defaultsKey,
+      ...patch,
+    }));
+
+  const setExtraOffs = (v: number) => updateOverrides({ extraOffs: v });
+  const setReducedHours = (v: number) => updateOverrides({ reducedHours: v });
+  const setExpectedOvertime = (v: number) => updateOverrides({ expectedOvertime: v });
+  const setTakenLeave = (v: number) => updateOverrides({ takenLeave: v });
 
   // Handle Leave Unit toggle without resetting user edits if they match old units
   const handleLeaveUnitChange = (newUnit: "days" | "hours") => {
-    setLeaveUnit(newUnit);
-    // Convert current state value proportionately
     if (newUnit === "days" && leaveUnit === "hours") {
-      setTakenLeave(parseFloat((takenLeave / dailyDuration).toFixed(2)));
+      updateOverrides({ leaveUnit: newUnit, takenLeave: parseFloat((takenLeave / dailyDuration).toFixed(2)) });
     } else if (newUnit === "hours" && leaveUnit === "days") {
-      setTakenLeave(parseFloat((takenLeave * dailyDuration).toFixed(2)));
+      updateOverrides({ leaveUnit: newUnit, takenLeave: parseFloat((takenLeave * dailyDuration).toFixed(2)) });
     }
   };
 
