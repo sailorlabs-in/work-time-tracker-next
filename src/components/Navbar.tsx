@@ -124,8 +124,9 @@ export default function Navbar() {
                 onClick={openSignoutModal}
                 className="btn-logout"
                 title="Sign out of account"
+                aria-label="Sign out"
               >
-                <RiLogoutBoxRLine size={15} />
+                <RiLogoutBoxRLine size={15} aria-hidden="true" />
                 <span className="logout-text">Sign out</span>
               </button>
             </div>
