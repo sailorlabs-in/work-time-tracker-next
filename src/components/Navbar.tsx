@@ -15,6 +15,7 @@ import {
   RiSettings4Line,
   RiLogoutBoxRLine,
   RiSuitcaseLine,
+  RiBarChart2Line,
 } from "@remixicon/react";
 import NotificationBell from "./NotificationBell";
 import { vibeClient } from "@/lib/vibe-client";
@@ -76,6 +77,15 @@ export default function Navbar() {
             >
               <RiCalendarLine size={18} />
               <span>Calendar</span>
+            </Link>
+            <Link
+              href="/insights"
+              className={`nav-link ${pathname === "/insights" ? "active" : ""}`}
+              aria-current={pathname === "/insights" ? "page" : undefined}
+              onClick={closeMenu}
+            >
+              <RiBarChart2Line size={18} aria-hidden="true" />
+              <span>Insights</span>
             </Link>
             <Link
               href="/leave"
