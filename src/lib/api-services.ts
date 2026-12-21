@@ -250,38 +250,36 @@ export async function getWorkLogs(
       if (log.punchOut && nextLog) {
         const currentOut = new Date(log.punchOut);
         const nextIn = new Date(nextLog.punchIn);
+        const breakDiff = nextIn.getTime() - currentOut.getTime();
 
-        if (
-          currentOut.toDateString() === nextIn.toDateString() &&
-          nextIn.getTime() > currentOut.getTime()
-        ) {
-          const breakDiff = nextIn.getTime() - currentOut.getTime();
-          const breakMinutes = Math.floor(breakDiff / 60000);
+        if (breakDiff >= 1000 && breakDiff < 24 * 3600000) {
+          const breakMinutes = Math.max(1, Math.round(breakDiff / 60000));
+          const h = Math.floor(breakMinutes / 60);
+          const m = breakMinutes % 60;
+          const breakTitle = h > 0 ? `Break: ${h}h ${m}m` : `Break: ${m}m`;
 
-          if (breakMinutes > 0) {
-            events.push({
-              id: `break-${log.id}-${nextLog.id}`,
-              title: `Break: ${Math.floor(breakMinutes / 60)}h ${breakMinutes % 60}m`,
-              start: log.punchOut.toISOString(),
-              end: nextLog.punchIn.toISOString(),
-              backgroundColor: "rgba(255, 167, 38, 0.15)",
-              borderColor: "rgba(255, 167, 38, 0.4)",
-              textColor: "#ffa726",
-              extendedProps: {
-                log: {
-                  ...log,
-                  punchIn: log.punchIn.toISOString(),
-                  punchOut: log.punchOut ? log.punchOut.toISOString() : null,
-                  date: log.date.toISOString(),
-                  createdAt: log.createdAt.toISOString(),
-                  updatedAt: log.updatedAt.toISOString(),
-                },
-                type: "break",
-                previousLogId: log.id,
-                nextLogId: nextLog.id,
+          events.push({
+            id: `break-${log.id}-${nextLog.id}`,
+            title: breakTitle,
+            start: log.punchOut.toISOString(),
+            end: nextLog.punchIn.toISOString(),
+            backgroundColor: "rgba(255, 167, 38, 0.15)",
+            borderColor: "rgba(255, 167, 38, 0.4)",
+            textColor: "#ffa726",
+            extendedProps: {
+              log: {
+                ...log,
+                punchIn: log.punchIn.toISOString(),
+                punchOut: log.punchOut ? log.punchOut.toISOString() : null,
+                date: log.date.toISOString(),
+                createdAt: log.createdAt.toISOString(),
+                updatedAt: log.updatedAt.toISOString(),
               },
-            });
-          }
+              type: "break",
+              previousLogId: log.id,
+              nextLogId: nextLog.id,
+            },
+          });
         }
       }
     });

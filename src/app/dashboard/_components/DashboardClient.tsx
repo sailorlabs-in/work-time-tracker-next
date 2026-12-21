@@ -10,6 +10,7 @@ import {
   TimerState,
   buildSessionRows,
   SessionRow,
+  isSameDay,
 } from "@/hooks/useWorkTimer";
 import {
   RiCupLine,
@@ -29,6 +30,7 @@ import {
   RiFlagLine,
   RiTimerLine,
   RiSettings4Line,
+  RiRefreshLine,
 } from "@remixicon/react";
 import OfflineBanner from "@/components/OfflineBanner";
 import { ConfirmationModal } from "@/app/calendar/_components/DayDetailModal";
@@ -877,7 +879,7 @@ export default function DashboardClient({
   initialTimerState,
   userProfile,
 }: DashboardClientProps) {
-  const { getServerNow, isSynced: isTimeSynced } = useServerTime();
+  const { getServerNow, resync: resyncServerTime } = useServerTime();
 
   const {
     state,
@@ -889,19 +891,20 @@ export default function DashboardClient({
     currentTime,
     lastSynced,
     isLoaded,
-    isStaleTimer,
+    isSyncing,
+    syncStatusText,
     startDay,
     punchToggle,
     addHistoricalBreak,
-    resetDay,
+    endDay,
     clearToday,
-    terminatePreviousTimer,
+    syncHandshake,
     updateSession,
     deleteSession,
     addCustomNotification,
     deleteCustomNotification,
     formatTime: ft,
-  } = useWorkTimer(initialTimerState, userProfile, getServerNow);
+  } = useWorkTimer(initialTimerState, userProfile, getServerNow, resyncServerTime);
 
   const workHours = userProfile?.workHours ?? 8;
   const workMinutes = userProfile?.workMinutes ?? 0;
@@ -931,6 +934,35 @@ export default function DashboardClient({
     number | null
   >(null);
   const [isConfirmingClearToday, setIsConfirmingClearToday] = useState(false);
+  const [isConfirmingEndDay, setIsConfirmingEndDay] = useState(false);
+  const [resumeError, setResumeError] = useState("");
+
+  const nowMs = currentTime;
+  const hasPriorSessionToday = useMemo(() => {
+    return Boolean(
+      state.startTime &&
+      isSameDay(state.startTime, nowMs) &&
+      state.logs.length > 0 &&
+      !state.isActive,
+    );
+  }, [state.startTime, nowMs, state.logs.length, state.isActive]);
+
+  const sortedLogs = useMemo(() => {
+    return [...state.logs].sort((a, b) => a.time - b.time);
+  }, [state.logs]);
+
+  const lastPunchOutTime = useMemo(() => {
+    const lastLog = sortedLogs[sortedLogs.length - 1];
+    return lastLog
+      ? lastLog.time
+      : (state.lastStatusChange || state.startTime || nowMs);
+  }, [sortedLogs, state.lastStatusChange, state.startTime, nowMs]);
+
+  const priorSessionRows = useMemo(() => {
+    return buildSessionRows(state.logs, "idle");
+  }, [state.logs]);
+
+  const breakSinceLastSession = Math.max(0, currentTime - lastPunchOutTime);
 
   const [note, setNote] = useState("");
   const [saveStatus, setSaveStatus] = useState<
@@ -1020,8 +1052,6 @@ export default function DashboardClient({
         );
       }
 
-
-
       if (state.startTime) {
         setStartTimeStr(
           new Date(state.startTime).toLocaleTimeString([], {
@@ -1048,9 +1078,7 @@ export default function DashboardClient({
     updateTime();
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
-  }, [remainingWork, totalWork, state.startTime, lastSynced, timeFormat]);
-
-  // entryTime is initialized in useState
+  }, [remainingWork, totalWork, state.startTime, lastSynced, timeFormat, getServerNow]);
 
   if (!isLoaded) {
     return (
@@ -1061,6 +1089,22 @@ export default function DashboardClient({
   }
 
   const handleStartDay = () => {
+    setResumeError("");
+    if (hasPriorSessionToday) {
+      const refMs = state.startTime ?? nowMs;
+      const targetPunchInMs = timeStrToMs(entryTime, refMs);
+
+      if (targetPunchInMs < lastPunchOutTime) {
+        setResumeError(
+          `Resume time must be at or after your last stop time (${fmtTime(lastPunchOutTime, timeFormat)}).`,
+        );
+        return;
+      }
+      if (targetPunchInMs > nowMs) {
+        setResumeError("Resume time cannot be in the future.");
+        return;
+      }
+    }
     startDay(workHours, workMinutes, breakMinutes, entryTime);
   };
 
@@ -1145,59 +1189,144 @@ export default function DashboardClient({
 
       <div className={`main-content${state.isActive ? " dashboard-page" : ""}`}>
         {!state.isActive ? (
-          <div className="glass-card setup-card animate-in">
-            <div className="setup-hero-badge">
-              <RiRocketLine size={26} />
-            </div>
-            <div className="card-header">
-              <h1 className="gradient-text">Ready to Begin?</h1>
-              <p className="subtitle">Start your work session and track your progress in real-time.</p>
-            </div>
+          hasPriorSessionToday ? (
+            <div className="glass-card setup-card animate-in">
+              <div className="setup-hero-badge setup-resume-badge">
+                <RiTimerLine size={26} />
+              </div>
+              <div className="card-header">
+                <h1 className="gradient-text">Resume Today&apos;s Work</h1>
+                <p className="subtitle">
+                  Continue your work day. Time away since your last session will be counted as break time.
+                </p>
+              </div>
 
-            <div className="setup-targets-card">
-              <div className="setup-target-item">
-                <span className="setup-target-label">Target Work</span>
-                <span className="setup-target-val mono">
-                  {workHours}h {workMinutes > 0 ? `${workMinutes}m` : ""}
+              <div className="setup-resume-stats">
+                <div className="setup-resume-stat-item">
+                  <span className="setup-resume-stat-label">Worked So Far</span>
+                  <span className="setup-resume-stat-val mono">
+                    {formatShortTime(state.accumulatedWorkMs)}
+                  </span>
+                </div>
+                <div className="setup-resume-stat-item">
+                  <span className="setup-resume-stat-label">Sessions Completed</span>
+                  <span className="setup-resume-stat-val mono">
+                    {priorSessionRows.length} session{priorSessionRows.length > 1 ? "s" : ""}
+                  </span>
+                </div>
+                <div className="setup-resume-stat-item">
+                  <span className="setup-resume-stat-label">Last Stopped</span>
+                  <span className="setup-resume-stat-val mono">
+                    {fmtTime(lastPunchOutTime, timeFormat)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="setup-resume-banner">
+                <RiCupLine size={18} />
+                <span>
+                  <strong>Break being recorded:</strong> ~{formatShortTime(breakSinceLastSession)} (since {fmtTime(lastPunchOutTime, timeFormat)})
                 </span>
               </div>
-              <div className="setup-target-divider" />
-              <div className="setup-target-item">
-                <span className="setup-target-label">Allocated Break</span>
-                <span className="setup-target-val mono">{breakMinutes}m</span>
+
+              {resumeError && <div className="auth-error">{resumeError}</div>}
+
+              <div className="form-group entry-time-group">
+                <div className="entry-time-header">
+                  <label htmlFor="entryTime">Resuming Time (Punch-In)</label>
+                  <button
+                    type="button"
+                    className="btn-now-pill"
+                    onClick={() => {
+                      setEntryTime(nowTimeStr());
+                      setResumeError("");
+                    }}
+                    title="Set to current local time"
+                  >
+                    Set to Now
+                  </button>
+                </div>
+                <input
+                  type="time"
+                  id="entryTime"
+                  value={entryTime}
+                  onChange={(e) => {
+                    setEntryTime(e.target.value);
+                    setResumeError("");
+                  }}
+                  className="entry-time-input"
+                />
               </div>
-            </div>
 
-            <Link href="/settings" className="setup-settings-link">
-              <RiSettings4Line size={15} />
-              <span>Change daily targets in Settings</span>
-            </Link>
+              <button onClick={handleStartDay} className="btn-primary btn-full btn-start-day">
+                <RiPlayFill size={20} /> Resume Work
+              </button>
 
-            <div className="form-group entry-time-group">
-              <div className="entry-time-header">
-                <label htmlFor="entryTime">Starting Time (Punch-In)</label>
+              <div className="setup-reset-wrap">
                 <button
                   type="button"
-                  className="btn-now-pill"
-                  onClick={() => setEntryTime(nowTimeStr())}
-                  title="Set to current local time"
+                  className="setup-reset-btn"
+                  onClick={() => setIsConfirmingClearToday(true)}
                 >
-                  Set to Now
+                  Start fresh instead? Clear today&apos;s logs
                 </button>
               </div>
-              <input
-                type="time"
-                id="entryTime"
-                value={entryTime}
-                onChange={(e) => setEntryTime(e.target.value)}
-                className="entry-time-input"
-              />
             </div>
+          ) : (
+            <div className="glass-card setup-card animate-in">
+              <div className="setup-hero-badge">
+                <RiRocketLine size={26} />
+              </div>
+              <div className="card-header">
+                <h1 className="gradient-text">Ready to Begin?</h1>
+                <p className="subtitle">Start your work session and track your progress in real-time.</p>
+              </div>
 
-            <button onClick={handleStartDay} className="btn-primary btn-full btn-start-day">
-              <RiPlayFill size={20} /> Start Day
-            </button>
-          </div>
+              <div className="setup-targets-card">
+                <div className="setup-target-item">
+                  <span className="setup-target-label">Target Work</span>
+                  <span className="setup-target-val mono">
+                    {workHours}h {workMinutes > 0 ? `${workMinutes}m` : ""}
+                  </span>
+                </div>
+                <div className="setup-target-divider" />
+                <div className="setup-target-item">
+                  <span className="setup-target-label">Allocated Break</span>
+                  <span className="setup-target-val mono">{breakMinutes}m</span>
+                </div>
+              </div>
+
+              <Link href="/settings" className="setup-settings-link">
+                <RiSettings4Line size={15} />
+                <span>Change daily targets in Settings</span>
+              </Link>
+
+              <div className="form-group entry-time-group">
+                <div className="entry-time-header">
+                  <label htmlFor="entryTime">Starting Time (Punch-In)</label>
+                  <button
+                    type="button"
+                    className="btn-now-pill"
+                    onClick={() => setEntryTime(nowTimeStr())}
+                    title="Set to current local time"
+                  >
+                    Set to Now
+                  </button>
+                </div>
+                <input
+                  type="time"
+                  id="entryTime"
+                  value={entryTime}
+                  onChange={(e) => setEntryTime(e.target.value)}
+                  className="entry-time-input"
+                />
+              </div>
+
+              <button onClick={handleStartDay} className="btn-primary btn-full btn-start-day">
+                <RiPlayFill size={20} /> Start Day
+              </button>
+            </div>
+          )
         ) : (
           /* ─── Active Timer — two-column grid ─── */
           <div className="dashboard-grid">
@@ -1250,11 +1379,26 @@ export default function DashboardClient({
               )}
 
               <div className="sync-status">
-                <span className="sync-dot" />
+                <span className={`sync-dot ${isSyncing ? "syncing" : ""}`} />
                 <span>
-                  Auto-sync active
+                  {isSyncing
+                    ? "Syncing handshake..."
+                    : syncStatusText || "Auto-sync active"}
                   {lastSyncedStr && <> · Last synced {lastSyncedStr}</>}
                 </span>
+                <button
+                  type="button"
+                  className="btn-sync-now"
+                  onClick={() => syncHandshake(true)}
+                  disabled={isSyncing}
+                  title="Synchronize server & local time (handshake)"
+                >
+                  <RiRefreshLine
+                    size={13}
+                    className={isSyncing ? "spinning" : ""}
+                  />
+                  <span>Sync Now</span>
+                </button>
               </div>
 
               <div className="stats-grid">
@@ -1353,7 +1497,7 @@ export default function DashboardClient({
                 </div>
                 <div className="danger-actions">
                   <button
-                    onClick={resetDay}
+                    onClick={() => setIsConfirmingEndDay(true)}
                     className="btn-danger"
                   >
                     <RiFlagLine size={18} /> End Day
@@ -1429,6 +1573,21 @@ export default function DashboardClient({
           onConfirm={() => {
             clearToday();
             setIsConfirmingClearToday(false);
+          }}
+        />
+      )}
+
+      {/* Confirmation Modal for End Day */}
+      {isConfirmingEndDay && (
+        <ConfirmationModal
+          title="End Work Day"
+          message="Are you sure you want to end your work day? If you restart the timer again today, you will resume from this state and the time away will count as break."
+          confirmText="End Day"
+          confirmBtnClass="btn-danger"
+          onClose={() => setIsConfirmingEndDay(false)}
+          onConfirm={() => {
+            endDay();
+            setIsConfirmingEndDay(false);
           }}
         />
       )}

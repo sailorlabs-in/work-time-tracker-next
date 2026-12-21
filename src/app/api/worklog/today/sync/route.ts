@@ -19,17 +19,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid logs" }, { status: 400 });
     }
 
-    // 1. Identify today's range
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    // 1. Identify today's range across local and UTC
+    const todayStr = new Date().toISOString().split("T")[0];
+    const todayUtcStart = new Date(`${todayStr}T00:00:00.000Z`);
+    const todayUtcEnd = new Date(`${todayStr}T23:59:59.999Z`);
+    const localStart = new Date();
+    localStart.setHours(0, 0, 0, 0);
+    const localEnd = new Date();
+    localEnd.setHours(23, 59, 59, 999);
+
+    const minDate = todayUtcStart < localStart ? todayUtcStart : localStart;
+    const maxDate = todayUtcEnd > localEnd ? todayUtcEnd : localEnd;
 
     // 2. Clear today's existing logs to overwrite
     await prisma.workLog.deleteMany({
       where: {
         userId: session.user.id,
-        date: { gte: todayStart, lte: todayEnd },
+        OR: [
+          { date: { gte: minDate, lte: maxDate } },
+          { punchIn: { gte: minDate, lte: maxDate } },
+        ],
       },
     });
 
@@ -60,11 +69,12 @@ export async function POST(req: Request) {
           const durationHours = s.punchOut 
             ? (s.punchOut.getTime() - s.punchIn.getTime()) / 3600000 
             : null;
+          const sessionDateStr = s.punchIn.toISOString().split("T")[0];
             
           return prisma.workLog.create({
             data: {
               userId: session.user.id,
-              date: todayStart,
+              date: new Date(sessionDateStr),
               punchIn: s.punchIn,
               punchOut: s.punchOut,
               totalHours: durationHours ? parseFloat(durationHours.toFixed(2)) : null,

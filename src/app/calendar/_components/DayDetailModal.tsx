@@ -88,6 +88,20 @@ interface Props {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+function matchesDate(iso: string | null | undefined, targetDateStr: string): boolean {
+  if (!iso) return false;
+  if (iso.startsWith(targetDateStr)) return true;
+  try {
+    const d = new Date(iso);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}` === targetDateStr;
+  } catch {
+    return false;
+  }
+}
+
 function fmtT(iso: string | null | undefined, format: string): string {
   if (!iso) return "–";
   return new Date(iso).toLocaleTimeString([], {
@@ -99,7 +113,8 @@ function fmtT(iso: string | null | undefined, format: string): string {
 
 function fmtDur(ms: number): string {
   if (ms <= 0) return "0m";
-  const totalMin = Math.floor(ms / 60000);
+  const totalMin = Math.round(ms / 60000);
+  if (totalMin === 0 && ms >= 1000) return "1m";
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
   if (h === 0) return `${m}m`;
@@ -211,39 +226,82 @@ export default function DayDetailModal({
   // ── Build timeline ──────────────────────────────────────────
 
   const dayEvents = events
-    .filter((e) => e.start.startsWith(date))
+    .filter((e) => matchesDate(e.start, date))
     .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
 
-  const rawTimeline = dayEvents.map((e) => {
+  const workEvents = dayEvents
+    .filter((e) => e.extendedProps.type === "work")
+    .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+
+  const workItems: TimelineItem[] = workEvents.map((e, idx) => {
     const startMs = new Date(e.start).getTime();
     const endMs = e.end ? new Date(e.end).getTime() : Date.now();
+    let position: TimelineItem["position"] = "only";
+    if (workEvents.length > 1) {
+      if (idx === 0) position = "first";
+      else if (idx === workEvents.length - 1) position = "last";
+      else position = "middle";
+    }
+
     return {
       key: e.id,
-      type: e.extendedProps.type,
+      type: "work" as const,
       start: e.start,
       end: e.end || null,
       durationMs: Math.max(0, endMs - startMs),
-      isActive: e.extendedProps.isActive,
-      logId:
-        e.extendedProps.type === "work" ? e.extendedProps.log.id : undefined,
+      isActive: Boolean(e.extendedProps.isActive),
+      logId: e.extendedProps.log?.id,
       previousLogId: e.extendedProps.previousLogId,
       nextLogId: e.extendedProps.nextLogId,
+      position,
     };
   });
 
-  const workItems = rawTimeline.filter((t) => t.type === "work");
-  const timeline: TimelineItem[] = rawTimeline.map((item) => {
-    if (item.type === "break") return { ...item, position: "middle" as const };
-    const workIdx = workItems.findIndex((w) => w.key === item.key);
-    const total = workItems.length;
-    let position: TimelineItem["position"] = "only";
-    if (total > 1) {
-      if (workIdx === 0) position = "first";
-      else if (workIdx === total - 1) position = "last";
-      else position = "middle";
+  const timeline: TimelineItem[] = [];
+
+  for (let i = 0; i < workItems.length; i++) {
+    const curr = workItems[i];
+
+    if (i > 0) {
+      const prev = workItems[i - 1];
+      const prevEndMs = prev.end
+        ? new Date(prev.end).getTime()
+        : new Date(prev.start).getTime();
+      const currStartMs = new Date(curr.start).getTime();
+      const gapMs = currStartMs - prevEndMs;
+
+      if (gapMs >= 1000) {
+        // Look for matching break event from dayEvents if available
+        const breakEvent = dayEvents.find(
+          (e) =>
+            e.extendedProps.type === "break" &&
+            (e.extendedProps.previousLogId === prev.logId ||
+              Math.abs(new Date(e.start).getTime() - prevEndMs) < 60000),
+        );
+
+        timeline.push({
+          key: breakEvent?.id || `break-${prev.key}-${curr.key}`,
+          type: "break",
+          start: breakEvent?.start || prev.end || prev.start,
+          end: breakEvent?.end || curr.start,
+          durationMs: breakEvent
+            ? Math.max(
+                0,
+                (breakEvent.end
+                  ? new Date(breakEvent.end).getTime()
+                  : currStartMs) - new Date(breakEvent.start).getTime(),
+              )
+            : gapMs,
+          isActive: false,
+          previousLogId: prev.logId,
+          nextLogId: curr.logId,
+          position: "middle",
+        });
+      }
     }
-    return { ...item, position };
-  });
+
+    timeline.push(curr);
+  }
 
   const totalWork = timeline
     .filter((t) => t.type === "work")

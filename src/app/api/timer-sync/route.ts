@@ -46,7 +46,26 @@ export async function POST(req: Request) {
       lastNotifiedInterval,
       lastUpdated,
       customNotifications,
+      force,
     } = body;
+
+    const incomingLastUpdated = lastUpdated ? BigInt(lastUpdated) : BigInt(0);
+
+    // Handshake conflict check: if server has newer state and force is not set, reject overwrite
+    const existing = await prisma.timerState.findUnique({
+      where: { userId: session.user.id },
+      select: { lastUpdated: true },
+    });
+
+    if (!force && existing?.lastUpdated && existing.lastUpdated > incomingLastUpdated) {
+      const currentServerState = await getTimerState(session.user.id);
+      return NextResponse.json({
+        success: false,
+        conflict: true,
+        serverState: currentServerState,
+        message: "Server has newer state",
+      });
+    }
 
     const timerState = await prisma.timerState.upsert({
       where: { userId: session.user.id },
@@ -62,7 +81,7 @@ export async function POST(req: Request) {
         logs: logs || [],
         hasFiredOtNotification: hasFiredOtNotification ?? false,
         lastNotifiedInterval: lastNotifiedInterval ?? 0,
-        lastUpdated: lastUpdated ? BigInt(lastUpdated) : BigInt(0),
+        lastUpdated: incomingLastUpdated,
         customNotifications: customNotifications || [],
       },
       create: {
@@ -78,14 +97,17 @@ export async function POST(req: Request) {
         logs: logs || [],
         hasFiredOtNotification: hasFiredOtNotification ?? false,
         lastNotifiedInterval: lastNotifiedInterval ?? 0,
-        lastUpdated: lastUpdated ? BigInt(lastUpdated) : BigInt(0),
+        lastUpdated: incomingLastUpdated,
         customNotifications: customNotifications || [],
       },
     });
 
+    const resolvedState = await getTimerState(session.user.id);
+
     return NextResponse.json({
       success: true,
       updatedAt: timerState.updatedAt,
+      timerState: resolvedState,
     });
   } catch (error) {
     console.error("Sync timer state error:", error);

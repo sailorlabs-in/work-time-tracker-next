@@ -474,10 +474,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 0.75rem;
   color: var(--text-dim);
   padding: 4px 0;
+  flex-wrap: wrap;
 }
 
 .sync-dot {
@@ -486,6 +487,113 @@
   border-radius: 50%;
   background: var(--success);
   display: inline-block;
+  transition: background 0.3s ease;
+
+  &.syncing {
+    background: var(--warning);
+    animation: pulse 1s infinite alternate;
+  }
+}
+
+.btn-sync-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--card-border);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all var(--transition);
+
+  &:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-main);
+    border-color: var(--accent-primary);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+}
+
+.spinning {
+  animation: spin 1s linear infinite;
+}
+
+/* ─── Same-day Resumption Setup Card ─── */
+.setup-resume-badge {
+  background: rgba(138, 43, 226, 0.15);
+  color: var(--accent-primary);
+  border: 1px solid rgba(138, 43, 226, 0.3);
+}
+
+.setup-resume-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  background: var(--slate-bg);
+  border: 1px solid var(--card-border);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  margin-top: -4px;
+}
+
+.setup-resume-stat-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.setup-resume-stat-label {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.setup-resume-stat-val {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.setup-resume-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgba(255, 167, 38, 0.1);
+  border: 1px solid rgba(255, 167, 38, 0.25);
+  border-radius: var(--radius-md);
+  font-size: 0.8rem;
+  color: #ffa726;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.setup-reset-wrap {
+  text-align: center;
+  margin-top: 6px;
+}
+
+.setup-reset-btn {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  cursor: pointer;
+  text-decoration: underline;
+  transition: color var(--transition);
+
+  &:hover {
+    color: var(--danger);
+  }
 }
 
 /* ─── Stats Grid ─── */

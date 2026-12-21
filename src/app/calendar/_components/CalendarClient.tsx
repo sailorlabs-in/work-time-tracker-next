@@ -395,7 +395,12 @@ export default function CalendarClient({
       { workMs: number; breakMs: number; hasActive: boolean }
     > = {};
     events.forEach((e) => {
-      const dateStr = e.start.split("T")[0];
+      const d = new Date(e.start);
+      const y = d.getFullYear();
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      const dateStr = `${y}-${mo}-${day}`;
+
       if (!map[dateStr])
         map[dateStr] = { workMs: 0, breakMs: 0, hasActive: false };
       const dur = Math.max(
