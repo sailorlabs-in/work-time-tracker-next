@@ -460,10 +460,13 @@ export async function getWorkLogs(
   try {
     const { start, end } = parseRange(startDate, endDate);
 
-    const logs = await prisma.workLog.findMany({
-      where: { userId, date: { gte: start, lte: end } },
-      orderBy: { punchIn: "asc" },
-    });
+    const [logs, tz] = await Promise.all([
+      prisma.workLog.findMany({
+        where: { userId, date: { gte: start, lte: end } },
+        orderBy: { punchIn: "asc" },
+      }),
+      getUserTimeZone(userId),
+    ]);
 
     // Deduplicate logs based on punchIn time
     const uniqueLogsMap = new Map<string, (typeof logs)[0]>();
@@ -533,9 +536,16 @@ export async function getWorkLogs(
         },
       });
 
-      // 2. Break Event
+      // 2. Break Event: only between sessions of the same work day. The gap
+      // from the last session of one day to the first of the next is the
+      // night, not a break (judged by punch-in day in the user's time zone,
+      // so older rows with an inconsistent `date` behave the same).
       const nextLog = logsSorted[index + 1];
-      if (log.punchOut && nextLog) {
+      if (
+        log.punchOut &&
+        nextLog &&
+        dateKeyInTz(log.punchIn, tz) === dateKeyInTz(nextLog.punchIn, tz)
+      ) {
         const breakDiff = nextLog.punchIn.getTime() - log.punchOut.getTime();
 
         if (breakDiff >= 1000 && breakDiff < 24 * MS_PER_HOUR) {

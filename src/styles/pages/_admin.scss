@@ -416,17 +416,6 @@
     }
 }
 
-@media print {
-    body:has(.calendar-print-report) {
-        .admin-header,
-        .admin-tabs,
-        .admin-viewing-banner,
-        .admin-calendar-view > button {
-            display: none !important;
-        }
-    }
-}
-
 /* ── Badges, shared tab header, filters, tables ── */
 .unverified-badge {
     margin-left: 8px;
