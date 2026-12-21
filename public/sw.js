@@ -23,7 +23,7 @@ try {
   console.warn("[SW] Could not load push handlers:", err);
 }
 
-const CACHE_VERSION = "wtt-v3";
+const CACHE_VERSION = "wtt-v4";
 const MAX_PAGE_ENTRIES = 40;
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const PAGE_CACHE = `${CACHE_VERSION}-pages`;
@@ -38,6 +38,11 @@ const STATIC_PATTERNS = [
 
 // API routes — never cache, always network only
 const API_PATTERN = /^\/api\//;
+
+// Local development: `next dev` serves CSS/JS under stable URLs whose content
+// changes on every edit, so Cache-First would pin stale styles and code.
+// On these hosts the worker only handles push and never caches.
+const IS_DEV_HOST = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(self.location.hostname);
 
 // Pages and assets to pre-cache on install (app shell)
 const PRECACHE_PAGES = [
@@ -81,6 +86,9 @@ self.addEventListener("fetch", (event) => {
 
   // Only handle same-origin requests
   if (url.origin !== location.origin) return;
+
+  // No caching in local development (see IS_DEV_HOST)
+  if (IS_DEV_HOST) return;
 
   // API routes → Network Only (never cache)
   if (API_PATTERN.test(url.pathname)) return;
