@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { RiNotification3Line, RiCloseLine } from "@remixicon/react";
 import { useSession } from "next-auth/react";
 import { vibeClient } from "@/lib/vibe-client";
@@ -8,7 +9,10 @@ import { getAppName } from "@/lib/brand";
 
 interface AppNotification {
   id: string;
+  title: string;
   message: string;
+  /** In-app page the notification points to. */
+  url?: string;
 }
 
 const TOAST_DURATION_MS = 8000;
@@ -28,9 +32,9 @@ export default function NotificationBanner() {
   }, []);
 
   const pushToast = useCallback(
-    (message: string) => {
+    (message: string, title = "New Notification", url?: string) => {
       const id = nextToastId();
-      setToasts((prev) => [...prev.slice(-4), { id, message }]);
+      setToasts((prev) => [...prev.slice(-4), { id, title, message, url }]);
       timers.current.set(
         id,
         setTimeout(() => removeToast(id), TOAST_DURATION_MS),
@@ -68,23 +72,26 @@ export default function NotificationBanner() {
   useEffect(() => {
     if (status !== "authenticated") return;
 
-    if (vibeClient) {
-      vibeClient.onMessage((payload) => {
-        pushToast(payload.body || payload.title);
+    // Returns the function that removes the listener
+    return vibeClient?.addMessageListener("foreground", (payload) => {
+      const url = payload.click_action;
+      pushToast(
+        payload.body || payload.title,
+        payload.body ? payload.title : undefined,
+        url && /^\/(?!\/)/.test(url) ? url : undefined,
+      );
 
-        // Trigger desktop notifications if permitted, and page is not in view
-        if (
-          "Notification" in window &&
-          Notification.permission === "granted" &&
-          document.visibilityState !== "visible"
-        ) {
-          new Notification(payload.title || `${getAppName()} Alert`, { 
-            body: payload.body || payload.title 
-          });
-        }
-      });
-
-    }
+      // Trigger desktop notifications if permitted, and page is not in view
+      if (
+        "Notification" in window &&
+        Notification.permission === "granted" &&
+        document.visibilityState !== "visible"
+      ) {
+        new Notification(payload.title || `${getAppName()} Alert`, { 
+          body: payload.body || payload.title 
+        });
+      }
+    });
   }, [status, pushToast]);
 
   if (status !== "authenticated") return null;
@@ -145,7 +152,7 @@ export default function NotificationBanner() {
                       marginBottom: "4px",
                     }}
                   >
-                    New Notification
+                    {toast.title}
                   </div>
                   <div
                     style={{
@@ -156,6 +163,21 @@ export default function NotificationBanner() {
                   >
                     {toast.message}
                   </div>
+                  {toast.url && (
+                    <Link
+                      href={toast.url}
+                      onClick={() => removeToast(toast.id)}
+                      style={{
+                        display: "inline-block",
+                        marginTop: "6px",
+                        fontSize: "0.85rem",
+                        fontWeight: 600,
+                        color: "var(--accent-primary)",
+                      }}
+                    >
+                      Open
+                    </Link>
+                  )}
                 </div>
               </div>
               <button
