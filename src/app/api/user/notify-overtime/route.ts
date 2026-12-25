@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { vibeServerClient } from "@/lib/vibe-server-client";
+import { sendPush, workdayCompletePush } from "@/lib/vibe-server-client";
 
 export async function POST() {
   const session = await auth();
@@ -17,15 +17,7 @@ export async function POST() {
     });
 
     if (targetUser?.email && targetUser?.notificationsEnabled) {
-      if (vibeServerClient) {
-        await vibeServerClient.notification({
-          notificationData: {
-            title: "Workday Complete!",
-            body: "You have completed your target hours and are now entering Overtime.",
-          },
-          externalUsers: [targetUser.email],
-        });
-      }
+      await sendPush([targetUser.email], workdayCompletePush());
     }
 
     return NextResponse.json({ success: true }, { status: 200 });

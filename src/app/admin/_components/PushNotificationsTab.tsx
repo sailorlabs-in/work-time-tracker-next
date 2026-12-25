@@ -19,32 +19,25 @@ export default function PushNotificationsTab({ usersState }: { usersState: Admin
     setStatus(null);
 
     try {
-      const uids = targetUserId === "all" ? users.map((u) => u.id) : [targetUserId];
+      const res = await fetch("/api/admin/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: targetUserId, message }),
+      });
+      const data = await res.json().catch(() => ({}));
 
-      const results = await Promise.all(
-        uids.map((uid) =>
-          fetch("/api/admin/notifications", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ userId: uid, message }),
-          }).then(
-            async (res) => ({ ok: res.ok, error: res.ok ? "" : ((await res.json().catch(() => ({}))).error as string) || "" }),
-            () => ({ ok: false, error: "" }),
-          ),
-        ),
-      );
-
-      const failed = results.filter((r) => !r.ok);
-      const sent = results.length - failed.length;
-      if (failed.length === 0) {
-        setStatus({ type: "success", text: `Notification sent to ${sent} user(s)!` });
-        setMessage("");
-      } else {
-        const reason = failed.find((f) => f.error)?.error;
+      if (!res.ok) {
+        setStatus({ type: "error", text: data.error || "Failed to send notification." });
+      } else if (data.recipients === 0) {
         setStatus({
           type: "error",
-          text: `Sent to ${sent} of ${results.length} user(s); ${failed.length} failed${reason ? `: ${reason}` : "."}`,
+          text: targetUserId === "all"
+            ? "Not sent: every user has turned notifications off."
+            : "Not sent: this user has turned notifications off.",
         });
+      } else {
+        setStatus({ type: "success", text: `Notification sent to ${data.recipients} user(s)!` });
+        setMessage("");
       }
     } catch {
       setStatus({ type: "error", text: "Failed to send notification." });

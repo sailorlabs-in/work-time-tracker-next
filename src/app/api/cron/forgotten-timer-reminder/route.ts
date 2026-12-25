@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { vibeServerClient } from "@/lib/vibe-server-client";
+import { HOUR_S, sendPush } from "@/lib/vibe-server-client";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { minutesOfDayInTz, safeTimeZone } from "@/lib/time";
 
@@ -65,15 +65,21 @@ export async function POST(req: Request) {
         const isFresh = nowMs - stoppedAt <= MAX_FLAG_AGE_MS;
 
         // 2. Send push notification
-        if (isFresh && user.notificationsEnabled && user.email && vibeServerClient) {
-          await vibeServerClient.notification({
-            notificationData: {
-              title: "Forgot to stop your timer? ⏰",
-              body: "You forgot to stop last timer. Please update the time.",
-            },
-            externalUsers: [user.email],
+        if (isFresh && user.notificationsEnabled && user.email) {
+          const sent = await sendPush([user.email], {
+            title: "Forgot to stop your timer? ⏰",
+            body: "You forgot to stop last timer. Please update the time.",
+            url: "/calendar",
+            tag: "forgotten-timer",
+            ttl: 12 * HOUR_S,
+            actions: [
+              { action: "fix-time", title: "Fix time", url: "/calendar" },
+              { action: "dashboard", title: "Open dashboard", url: "/dashboard" },
+            ],
+            // If clearing the flag below fails, the next run must not remind again.
+            idempotencyKey: `forgotten-timer:${user.id}:${stoppedAt}`,
           });
-          results.notified++;
+          if (sent) results.notified++;
         }
 
         // 3. Clear the autoStoppedAt flag (only if it wasn't re-set meanwhile)

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { vibeServerClient } from "@/lib/vibe-server-client";
+import { progressPush, sendPush } from "@/lib/vibe-server-client";
 import { formatShortTime } from "@/lib/time";
 import { parseJson, z } from "@/lib/validation";
 
@@ -29,17 +29,10 @@ export async function POST(request: Request) {
     });
 
     if (targetUser?.email && targetUser?.notificationsEnabled && targetUser?.notifyConstant) {
-      if (vibeServerClient) {
-        const completedStr = formatShortTime(completedMs);
-        const remainingStr = formatShortTime(remainingMs);
-        await vibeServerClient.notification({
-          notificationData: {
-            title: "Work Tracker Progress",
-            body: `You have completed ${completedStr}, ${remainingStr} left.`,
-          },
-          externalUsers: [targetUser.email],
-        });
-      }
+      await sendPush(
+        [targetUser.email],
+        progressPush(formatShortTime(completedMs), formatShortTime(remainingMs)),
+      );
     }
 
     return NextResponse.json({ success: true }, { status: 200 });

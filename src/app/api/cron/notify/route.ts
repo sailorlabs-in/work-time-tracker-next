@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { vibeServerClient } from "@/lib/vibe-server-client";
+import { MINUTE_S, progressPush, sendPush, workdayCompletePush } from "@/lib/vibe-server-client";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { formatShortTime, minutesOfDayInTz, safeTimeZone, timeToMinutes } from "@/lib/time";
 import type { CustomNotification } from "@/types/timer";
@@ -16,13 +16,23 @@ function timeStrToMs(val: string): number {
   return timeToMinutes(val) * 60 * 1000;
 }
 
-async function push(email: string, title: string, body: string): Promise<boolean> {
-  if (!vibeServerClient) return false;
-  await vibeServerClient.notification({
-    notificationData: { title, body },
-    externalUsers: [email],
+/** An alert the user set for a specific moment: urgent, and useless once it is late. */
+function pushCustomAlert(
+  email: string,
+  title: string,
+  body: string,
+  notifId: string,
+  runKey: string,
+): Promise<boolean> {
+  return sendPush([email], {
+    title,
+    body,
+    url: "/dashboard",
+    tag: `custom-${notifId}`,
+    ttl: 30 * MINUTE_S,
+    urgency: "high",
+    idempotencyKey: `custom:${notifId}:${runKey}`,
   });
-  return true;
 }
 
 interface FlagUpdate {
@@ -146,6 +156,10 @@ async function handleNotify(req: Request) {
       const totalWorkNow = Number(timer.accumulatedWorkMs) + currentSessionWork;
       const targetWorkMs = Number(timer.targetWorkMs);
 
+      // Identifies this run of the timer in idempotency keys: a push is sent once
+      // per run even if storing its "fired" flag fails.
+      const runKey = `${timer.id}:${timer.startTime ?? 0}`;
+
       const flags: FlagUpdate = { otFired: false, interval: null, firedCustomIds: new Set() };
 
       try {
@@ -158,11 +172,7 @@ async function handleNotify(req: Request) {
           totalWorkNow >= targetWorkMs
         ) {
           if (
-            await push(
-              user.email,
-              "Workday Complete! 🎉",
-              "You have completed your target hours and are now entering Overtime.",
-            )
+            await sendPush([user.email], workdayCompletePush(`workday-complete:${runKey}`))
           ) {
             results.completionSent++;
           }
@@ -183,10 +193,13 @@ async function handleNotify(req: Request) {
           if (currentMultiple > lastNotified) {
             const remaining = targetWorkMs - totalWorkNow;
             if (
-              await push(
-                user.email,
-                "Work Tracker Progress ⏱️",
-                `You have completed ${formatShortTime(totalWorkNow)}, ${formatShortTime(remaining)} left.`,
+              await sendPush(
+                [user.email],
+                progressPush(
+                  formatShortTime(totalWorkNow),
+                  formatShortTime(remaining),
+                  `work-progress:${runKey}:${intervalMs}:${currentMultiple}`,
+                ),
               )
             ) {
               results.progressSent++;
@@ -206,7 +219,7 @@ async function handleNotify(req: Request) {
             // Wall-clock alert in the user's own timezone; trigger 1 minute early.
             const targetMin = timeToMinutes(notif.value);
             if (Number.isFinite(targetMin) && localMin >= (targetMin > 0 ? targetMin - 1 : 0)) {
-              if (await push(user.email, "Clock Time Alert ⏰", notif.title || `It is now ${notif.value}.`)) {
+              if (await pushCustomAlert(user.email, "Clock Time Alert ⏰", notif.title || `It is now ${notif.value}.`, notif.id, runKey)) {
                 results.progressSent++;
               }
               flags.firedCustomIds.add(notif.id);
@@ -216,7 +229,7 @@ async function handleNotify(req: Request) {
             // Trigger 1 minute (60,000 ms) early
             if (targetMs > 0 && totalWorkNow >= targetMs - 60000) {
               if (
-                await push(user.email, "Goal Completed! 🎉", `You completed your ${formatShortTime(targetMs)} target.`)
+                await pushCustomAlert(user.email, "Goal Completed! 🎉", `You completed your ${formatShortTime(targetMs)} target.`, notif.id, runKey)
               ) {
                 results.completionSent++;
               }
@@ -228,10 +241,12 @@ async function handleNotify(req: Request) {
             // Trigger 1 minute (60,000 ms) early
             if (Number.isFinite(otThresholdMs) && otMs >= otThresholdMs - 60000) {
               if (
-                await push(
+                await pushCustomAlert(
                   user.email,
                   "Overtime Alert! ⏱️",
                   `Your Overtime has reached ${formatShortTime(otThresholdMs)}.`,
+                  notif.id,
+                  runKey,
                 )
               ) {
                 results.progressSent++;
@@ -245,10 +260,12 @@ async function handleNotify(req: Request) {
               // Trigger 1 minute (60,000 ms) early
               if (Number.isFinite(thresholdMs) && breakDurationMs >= thresholdMs - 60000) {
                 if (
-                  await push(
+                  await pushCustomAlert(
                     user.email,
                     "Break Time Alert! ⏱️",
                     `You have been punched out/on break for ${formatShortTime(thresholdMs)}.`,
+                    notif.id,
+                    runKey,
                   )
                 ) {
                   results.progressSent++;
