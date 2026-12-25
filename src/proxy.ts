@@ -39,8 +39,10 @@ export default auth((req) => {
 });
 
 export const config = {
-  // Exclude: Next.js internals, static files, AND PWA assets (sw.js, manifest.json, icons/)
+  // Exclude: Next.js internals, static files, AND PWA assets (sw.js, push-sw.js, manifest.json, icons/).
+  // push-sw.js is imported by sw.js, also while signed out: a redirect to /login
+  // would leave that worker without push handlers.
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|sw\\.js|manifest\\.json|icons/).*)",
+    "/((?!_next/static|_next/image|favicon.ico|sw\\.js|push-sw\\.js|manifest\\.json|icons/).*)",
   ],
 };
