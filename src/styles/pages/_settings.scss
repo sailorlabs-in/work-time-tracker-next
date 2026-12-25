@@ -99,6 +99,7 @@
   gap: 6px;
 }
 
+.settings-row-info h3,
 .settings-row-info label {
   font-size: 0.95rem;
   font-weight: 600;
@@ -253,6 +254,16 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+}
+
+.settings-push-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-row-info .settings-push-error {
+  color: var(--danger);
 }
 
 .settings-control-end {

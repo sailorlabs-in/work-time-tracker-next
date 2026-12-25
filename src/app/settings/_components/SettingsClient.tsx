@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
+import { enablePush, getPushDeviceStatus } from "@/lib/vibe-client";
+import PushDeviceRow from "./PushDeviceRow";
 import {
   RiUserSettingsLine,
   RiErrorWarningLine,
@@ -336,14 +338,10 @@ export default function SettingsClient() {
 
       if (res.ok) {
         showToast("Profile updated successfully!");
-        // Ask for permissions if toggled on
-        if (notificationsEnabled && "Notification" in window) {
-          if (
-            Notification.permission !== "granted" &&
-            Notification.permission !== "denied"
-          ) {
-            Notification.requestPermission();
-          }
+        // Asks for permission if the user has not decided yet
+        const email = session?.user?.email;
+        if (notificationsEnabled && email && getPushDeviceStatus(email) === "off") {
+          enablePush(email).catch((err) => console.error("[push] Could not turn on notifications:", err));
         }
       } else {
         setProfileMessage({
@@ -564,6 +562,10 @@ export default function SettingsClient() {
                   </label>
                 </div>
               </div>
+
+              {session?.user?.email && (
+                <PushDeviceRow email={session.user.email} disabled={!notificationsEnabled} />
+              )}
 
               {/* Toggle 1: Notify on completion */}
               <div className={`settings-row ${!notificationsEnabled ? "disabled-row" : ""}`}>
