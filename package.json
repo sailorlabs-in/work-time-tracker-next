@@ -32,7 +32,7 @@
     "react-dom": "19.2.3",
     "sass": "^1.97.3",
     "server-only": "^0.0.1",
-    "vibe-message": "^1.1.5",
+    "vibe-message": "^1.2.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
