@@ -11,6 +11,7 @@ export const USER_SCOPED_STORAGE_KEYS = [
   "wtt_salary_base_encrypted",
   "wtt_vapid_key",
   "wtt_user_email",
+  "wtt_push_muted_until",
 ] as const;
 
 export function clearUserLocalData(): void {

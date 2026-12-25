@@ -1,4 +1,4 @@
-import { initNotificationClient } from 'vibe-message';
+import { getInstallState, initNotificationClient, isSupported } from 'vibe-message';
 
 const baseUrl = process.env.NEXT_PUBLIC_NOTIFICATION_BASE_URL;
 const appId = process.env.NEXT_PUBLIC_NOTIFICATION_APP_ID;
@@ -17,141 +17,106 @@ if (
 // two workers on scope "/" would keep replacing each other.
 const SERVICE_WORKER_PATH = '/sw.js';
 
-const VAPID_STORAGE_KEY = 'wtt_vapid_key';
-const USER_EMAIL_STORAGE_KEY = 'wtt_user_email';
+/** localStorage: ISO time until which pushes to this browser are paused. */
+const MUTED_UNTIL_KEY = 'wtt_push_muted_until';
+/** Where the app remembered the registered user before vibe-message 1.2 did it itself. */
+const LEGACY_USER_EMAIL_KEY = 'wtt_user_email';
 
-// Only initialize if we have the needed variables and we are on the client side
-const baseVibeClient =
+/** Fired on window when this browser was registered for pushes. */
+export const PUSH_ENABLED_EVENT = 'wtt-push-enabled';
+
+/** The push client, or null on the server and when push is not configured. */
+export const vibeClient =
   typeof window !== 'undefined' && baseUrl && appId && publicKey
-    ? initNotificationClient({
-        baseUrl,
-        appId,
-        publicKey,
-      })
+    ? initNotificationClient({ baseUrl, appId, publicKey })
     : null;
 
-// ── VAPID Storage Management ──────────────────────────────────────────────────
-
-export function storeVapidKey(vapidKey: string): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(VAPID_STORAGE_KEY, vapidKey);
-    } catch (err) {
-      console.warn('Failed to store VAPID key:', err);
-    }
-  }
+/**
+ * URL to register the service worker with. vibe-message 1.2 adds the gateway
+ * and app id to the query (push-sw.js reads them to report clicks and refreshed
+ * subscriptions). This must match what the SDK builds: a different URL on the
+ * same scope is a different worker, and the two would replace each other.
+ */
+export function serviceWorkerUrl(): string {
+  if (!baseUrl || !appId || !publicKey) return SERVICE_WORKER_PATH;
+  const gateway = encodeURIComponent(baseUrl.replace(/\/+$/, ''));
+  return `${SERVICE_WORKER_PATH}?baseUrl=${gateway}&appId=${encodeURIComponent(appId)}`;
 }
 
-export function getStoredVapidKey(): string | null {
-  if (typeof window !== 'undefined') {
-    try {
-      return localStorage.getItem(VAPID_STORAGE_KEY);
-    } catch (err) {
-      console.warn('Failed to retrieve VAPID key:', err);
-      return null;
-    }
-  }
-  return null;
-}
-
-export function clearVapidKey(): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(VAPID_STORAGE_KEY);
-    } catch (err) {
-      console.warn('Failed to clear VAPID key:', err);
-    }
-  }
-}
-
-export function storeUserEmail(email: string): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(USER_EMAIL_STORAGE_KEY, email);
-    } catch (err) {
-      console.warn('Failed to store user email:', err);
-    }
-  }
-}
-
-export function getStoredUserEmail(): string | null {
-  if (typeof window !== 'undefined') {
-    try {
-      return localStorage.getItem(USER_EMAIL_STORAGE_KEY);
-    } catch (err) {
-      console.warn('Failed to retrieve user email:', err);
-      return null;
-    }
-  }
-  return null;
-}
-
-export function clearUserEmail(): void {
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.removeItem(USER_EMAIL_STORAGE_KEY);
-    } catch (err) {
-      console.warn('Failed to clear user email:', err);
-    }
-  }
-}
-
-// ── Wrapped Registration Methods ────────────────────────────────────────────────
-
-interface RegisterDeviceOptions {
-  externalUserId: string;
-}
-
-export async function registerDevice(options: RegisterDeviceOptions): Promise<void> {
-  if (!baseVibeClient) {
-    console.warn('Vibe client not initialized');
-    return;
-  }
-
+function readStorage(key: string): string | null {
   try {
-    // Store the user email for later reference
-    storeUserEmail(options.externalUserId);
-
-    await baseVibeClient.registerDevice({
-      serviceWorkerPath: SERVICE_WORKER_PATH,
-      serviceWorkerScope: '/',
-      ...options,
-    });
-  } catch (err) {
-    console.error('[VAPID] Failed to register device:', err);
-    throw err;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
   }
 }
 
-export async function unregisterDevice(externalUserId: string): Promise<void> {
-  if (!baseVibeClient) {
-    console.warn('Vibe client not initialized');
-    return;
-  }
-
+function writeStorage(key: string, value: string | null): void {
   try {
-    // Call the base unregisterDevice method
-    await baseVibeClient.unregisterDevice(externalUserId);
-
-    // Clear stored credentials
-    clearVapidKey();
-    clearUserEmail();
-  } catch (err) {
-    console.error('[VAPID] Failed to unregister device:', err);
-    // Still clear the stored data even if unregistration fails
-    clearVapidKey();
-    clearUserEmail();
-    throw err;
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable (private mode etc.)
   }
 }
 
-// ── Export the base client with wrapped registration methods ──────────────────
+/**
+ * Register this browser for the user's pushes; asks for permission if needed.
+ * If another user was registered here before, their registration is removed.
+ */
+export async function enablePush(email: string): Promise<void> {
+  if (!vibeClient) throw new Error('Push notifications are not configured');
 
-export const vibeClient = baseVibeClient ? {
-  // Forward all base client methods
-  onMessage: baseVibeClient.onMessage.bind(baseVibeClient),
-  onBackgroundMessage: baseVibeClient.onBackgroundMessage.bind(baseVibeClient),
-  // Override registration methods with localStorage-aware versions
-  registerDevice,
-  unregisterDevice,
-} : null;
+  const legacyEmail = readStorage(LEGACY_USER_EMAIL_KEY);
+  if (legacyEmail && legacyEmail !== email && !vibeClient.getExternalUserId()) {
+    await vibeClient.unregisterDevice(legacyEmail).catch(() => {});
+  }
+
+  await vibeClient.login(email, {
+    serviceWorkerPath: SERVICE_WORKER_PATH,
+    serviceWorkerScope: '/',
+  });
+  writeStorage(LEGACY_USER_EMAIL_KEY, null);
+  window.dispatchEvent(new Event(PUSH_ENABLED_EVENT));
+}
+
+/** Remove this browser's push registration (sign-out). */
+export async function disablePush(): Promise<void> {
+  writeStorage(MUTED_UNTIL_KEY, null);
+  await vibeClient?.logout();
+}
+
+/** When pushes to this browser resume, or null if they are not paused. */
+export function getMutedUntil(): Date | null {
+  const stored = readStorage(MUTED_UNTIL_KEY);
+  const until = stored ? new Date(stored) : null;
+  return until && until.getTime() > Date.now() ? until : null;
+}
+
+/** Pause pushes to this browser for some hours. Pushes sent meanwhile are skipped. */
+export async function pausePush(hours: number): Promise<void> {
+  if (!vibeClient) return;
+  writeStorage(MUTED_UNTIL_KEY, await vibeClient.mute(hours));
+}
+
+export async function resumePush(): Promise<void> {
+  if (!vibeClient) return;
+  await vibeClient.unmute();
+  writeStorage(MUTED_UNTIL_KEY, null);
+}
+
+export type PushDeviceStatus =
+  | 'unavailable' // not configured, or the browser has no web push
+  | 'needs-install' // iOS: only works from the Home Screen app
+  | 'blocked'
+  | 'off'
+  | 'on';
+
+export function getPushDeviceStatus(email: string): PushDeviceStatus {
+  if (!vibeClient) return 'unavailable';
+  if (getInstallState().needsInstallForPush) return 'needs-install';
+  if (!isSupported()) return 'unavailable';
+  const permission = vibeClient.getPermissionState();
+  if (permission === 'denied') return 'blocked';
+  return permission === 'granted' && vibeClient.getExternalUserId() === email ? 'on' : 'off';
+}

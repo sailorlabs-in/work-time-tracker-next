@@ -20,6 +20,9 @@
   --text-muted: #6b7280;
   --text-dim: #9ca3af;
   --accent-primary: #e8854a;
+  /* Accent of the vibe-message widgets (notification prompt, install guide) */
+  --vm-accent: var(--accent-primary);
+  --vm-accent-text: var(--accent-primary);
   --accent-hover: #d4723a;
   --accent-glow: rgba(232, 133, 74, 0.3);
   --accent-secondary: #f0a06a;

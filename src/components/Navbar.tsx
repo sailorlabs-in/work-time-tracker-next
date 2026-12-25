@@ -20,7 +20,7 @@ import {
   RiUserLine,
 } from "@remixicon/react";
 import NotificationBell from "./NotificationBell";
-import { vibeClient } from "@/lib/vibe-client";
+import { disablePush } from "@/lib/vibe-client";
 import { getAppName } from "@/lib/brand";
 
 export default function Navbar() {
@@ -70,10 +70,7 @@ export default function Navbar() {
   const handleSignOut = async () => {
     setIsSigningOut(true);
     try {
-      const email = session?.user?.email;
-      if (vibeClient && email) {
-        await vibeClient.unregisterDevice(email);
-      }
+      await disablePush();
     } catch (pushErr) {
       console.error("Failed to unregister push notifications:", pushErr);
     }

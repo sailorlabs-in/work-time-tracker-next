@@ -2,23 +2,29 @@
 
 import { useEffect } from "react";
 import { useSession } from "next-auth/react";
-import { vibeClient, getStoredUserEmail } from "@/lib/vibe-client";
+import { enablePush, serviceWorkerUrl, vibeClient } from "@/lib/vibe-client";
+
+// Module-level so a remount (or StrictMode's double effect) can't open a second prompt.
+let isAsking = false;
 
 /**
  * ServiceWorkerRegistrar
  *
  * Registers /sw.js (the app's only service worker; it also carries the push
- * handlers) and keeps the push registration bound to the signed-in user.
+ * handlers), keeps the push registration bound to the signed-in user, and asks
+ * users who have not decided yet whether they want notifications.
  */
 export default function ServiceWorkerRegistrar() {
   const { data: session } = useSession();
+  const email = session?.user?.email;
+  const wantsNotifications = session?.user?.notificationsEnabled !== false;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator)) return;
 
     navigator.serviceWorker
-      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .register(serviceWorkerUrl(), { scope: "/", updateViaCache: "none" })
       .then((reg) => {
         // Immediately check for updates on page load
         reg.update().catch(() => {});
@@ -28,31 +34,41 @@ export default function ServiceWorkerRegistrar() {
       });
   }, []);
 
-  // Keep the push registration pointed at the CURRENT user. If this browser
-  // was previously registered for someone else, move it over to this user.
   useEffect(() => {
-    const currentEmail = session?.user?.email;
-    if (!currentEmail || !vibeClient) return;
+    if (!email || !vibeClient) return;
     const client = vibeClient;
-    const storedEmail = getStoredUserEmail();
 
     (async () => {
       try {
-        if (storedEmail && storedEmail !== currentEmail) {
-          await client.unregisterDevice(storedEmail).catch(() => {});
+        // Already allowed: point the registration at the CURRENT user.
+        if (client.getPermissionState() === "granted") {
+          await enablePush(email);
+          return;
         }
-        // Only (re-)register if the user already opted in on this browser,
-        // or the browser permission was granted earlier.
-        const permitted =
-          typeof Notification !== "undefined" && Notification.permission === "granted";
-        if (storedEmail || permitted) {
-          await client.registerDevice({ externalUserId: currentEmail });
-        }
+        if (!wantsNotifications || isAsking) return;
+
+        // Not decided yet: ask in the page first, because a "no" to the
+        // browser's own prompt is permanent. "Not now" is remembered for a
+        // week. Does nothing if notifications are blocked or unsupported.
+        isAsking = true;
+        const answer = await client
+          .showSoftAsk({
+            title: "Get work alerts?",
+            message: "We'll tell you when your workday is complete, when a timer was left running, and at the times you set.",
+            allowText: "Turn on",
+            position: "bottom",
+            icon: "/favicon.ico",
+            theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+          })
+          .finally(() => {
+            isAsking = false;
+          });
+        if (answer === "granted") await enablePush(email);
       } catch (err) {
         console.error("[push] Failed to refresh push registration:", err);
       }
     })();
-  }, [session?.user?.email]);
+  }, [email, wantsNotifications]);
 
   // Renders nothing — purely side-effect
   return null;

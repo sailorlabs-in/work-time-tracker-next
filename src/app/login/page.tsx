@@ -5,7 +5,6 @@ import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { RiTimerLine, RiEyeLine, RiEyeOffLine } from "@remixicon/react";
-import { vibeClient } from "@/lib/vibe-client";
 import { getAppName } from "@/lib/brand";
 
 /** "Try again in N minutes" from a 429 response's Retry-After header. */
@@ -60,11 +59,6 @@ function LoginForm() {
           setError("Invalid email or password");
         }
       } else {
-        if (vibeClient) {
-          vibeClient.registerDevice({ externalUserId: email }).catch((pushErr) => {
-            console.error("Failed to register push notifications in background:", pushErr);
-          });
-        }
         router.push("/dashboard");
         router.refresh();
       }
